@@ -13,6 +13,7 @@ bool BluetoothProvisioningService::startProvisioning()
     try
     {
         BLEDevice::init(BLE_ADVERTISING_DEVICE_NAME);
+        BLEDevice::setMTU(512);
         BLEServer *bleServer = BLEDevice::createServer();
         BLEService *bleService = bleServer->createService(SERVICE_UUID);
 

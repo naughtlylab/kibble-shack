@@ -5,19 +5,25 @@
 #include "BluetoothProvisioningService.h"
 #include "ConfigurationManager.h"
 #include "NetworkConfigurationManager.h"
+#include "ContinuousServoController.h"
 
 #include "pageHandlers/ControlPageHandler.h"
+#include "pageHandlers/FeederPageHandler.h"
 #include "pageHandlers/StatusPageHandler.h"
 #include "pageHandlers/WebSocketPageHandler.h"
 
 ConfigurationManager config("network");
 BluetoothProvisioningService *bleService = nullptr;
 NetworkConfigurationManager *netConfig = nullptr;
+ContinuousServoController servoController(13);
 ApiHost apiHost(80);
 
 WebSocketPageHandler webSocketHandler;
 StatusPageHandler statusHandler;
 ControlPageHandler controlHandler(&webSocketHandler);
+FeederPageHandler feederHandler(&servoController, &webSocketHandler);
+
+volatile bool deviceProvisioned = false;
 
 void setup()
 {
@@ -43,13 +49,18 @@ void setup()
         {
             apiHost.addHandler(&webSocketHandler);
             apiHost.addHandler(&statusHandler);
+            apiHost.addHandler(&feederHandler);
             apiHost.addHandler(&controlHandler);
             apiHost.begin();
         }
-    } else {
+        servoController.begin();
+    }
+    else
+    {
 
         bleService = new BluetoothProvisioningService();
-        if(!bleService->startProvisioning()) {
+        if (!bleService->startProvisioning())
+        {
             Serial.println("[EROR] Failed to start advertising");
         }
     }
@@ -59,14 +70,23 @@ void setup()
 
 void loop()
 {
-    if (netConfig != nullptr) {
-    netConfig->loop();
-    apiHost.handle();
-    } else {
+    if (netConfig != nullptr)
+    {
+        netConfig->loop();
+        apiHost.handle();
+        servoController.update();
+    }
+    else
+    {
         Serial.println("Network no initialized, waiting for BLE provisioning");
     }
 
-    delay(1000);
+    if (deviceProvisioned)
+    {
+        delay(500);
+        ESP.restart();
+    }
+    delay(100);
 
     // if (false) {
     //     webSocketHandler.broadcast("{\"event\":\"sound_detected\"}");

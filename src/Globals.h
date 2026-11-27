@@ -1,1 +1,1 @@
-#define BLE_ADVERTISING_DEVICE_NAME "Catfeeder"
+#define BLE_ADVERTISING_DEVICE_NAME "Kibble Shack"
