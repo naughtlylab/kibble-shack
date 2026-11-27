@@ -2,8 +2,8 @@ import { LitElement, html, css } from 'lit';
 import { tailwindStyles } from './tailwind-styles.js';
 
 const SERVICE_UUID = "1710ccf7-8e1b-4e1d-9070-d359796f0a35"
-const CREDENTIALS_UUID = "14c7022c-54a8-4259-8097-5ac2e5cc7bf4" // Fixed variable name
-const IP_ADDRESS_UUID = "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d"
+const CREDENTIALS_UUID = "14c7022c-54a8-4259-8097-5ac2e5cc7bf4"
+const STATUS_UUID = "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d" // notifies CONNECTING / OK:<ip> / ERROR:<reason>
 
 class KibbleShackProvisioning extends LitElement {
   constructor() {
@@ -87,65 +87,93 @@ class KibbleShackProvisioning extends LitElement {
   async handleProvisioning() {
     const ssid = this.shadowRoot.getElementById('ssidInput').value;
     const password = this.shadowRoot.getElementById('passInput').value;
-    const hostname = this.shadowRoot.getElementById('hostInput').value.trim() || 'kibbleshack';
+    const hostname = (this.shadowRoot.getElementById('hostInput').value.trim() || 'kibbleshack').toLowerCase();
 
     if (!ssid) {
       this.updateStatus('Please enter a WiFi SSID.', 'error');
       return;
     }
+    if (!HOSTNAME_PATTERN.test(hostname)) {
+      this.updateStatus('The hostname may only contain letters, digits and hyphens (max 32), and can\'t start or end with a hyphen.', 'error');
+      return;
+    }
+    if (password.length > 63) {
+      this.updateStatus('The WiFi password can be at most 63 characters.', 'error');
+      return;
+    }
 
+    const button = this.shadowRoot.getElementById('connectBtn');
+    button.disabled = true;
     try {
-      this.updateStatus('Requesting Bluetooth Device...');
+      await this.connect();
+      this.hostname = hostname;
 
-      const device = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [SERVICE_UUID] }]
-      });
-
-      this.updateStatus('Connecting to device...');
-      const server = await device.gatt.connect();
-      const service = await server.getPrimaryService(SERVICE_UUID);
-
-      // 1. Subscribe to the IP Characteristic
-      const ipCharacteristic = await service.getCharacteristic(IP_ADDRESS_UUID);
-      await ipCharacteristic.startNotifications();
-
-      ipCharacteristic.addEventListener('characteristicvaluechanged', (event) => {
-        const decoder = new TextDecoder('utf-8');
-        const ipAddress = decoder.decode(event.target.value);
-
-        if (ipAddress === "ERROR") {
-          this.updateStatus('Failed to connect to WiFi. Check credentials.', 'error');
-        } else {
-          // Added Tailwind classes directly to the generated HTML links
-          this.updateStatus(`
-              <strong class="text-green-300 text-base block mb-2">✅ Connected to WiFi!</strong>
-              <div class="flex flex-col gap-1">
-                  <span>Direct IP: <a href="http://${ipAddress}" class="text-blue-400 hover:text-blue-300 underline underline-offset-2">http://${ipAddress}</a></span>
-                  <span>mDNS: <a href="http://${hostname}.local" class="text-blue-400 hover:text-blue-300 underline underline-offset-2">http://${hostname}.local</a></span>
-              </div>
-              <em class="block mt-3 text-slate-400">Redirecting in 5 seconds...</em>
-          `, 'success');
-
-          setTimeout(() => {
-            window.location.href = `http://${ipAddress}`;
-          }, 5000);
-        }
-      });
-
-      // 2. Send the WiFi credentials
       this.updateStatus('Sending credentials...');
-      const credsCharacteristic = await service.getCharacteristic(CREDENTIALS_UUID);
-      const payload = `${ssid};;;${password};;;${hostname}`;
-      const encoder = new TextEncoder('utf-8');
-
-      await credsCharacteristic.writeValue(encoder.encode(payload));
-      this.updateStatus('Credentials sent! Waiting for device to connect to WiFi...');
-
+      const credentials = await this.service.getCharacteristic(CREDENTIALS_UUID);
+      await credentials.writeValue(new TextEncoder().encode(`${ssid};;;${password};;;${hostname}`));
+      this.updateStatus('Credentials sent. Waiting for the feeder to join the network...');
     } catch (error) {
       console.error('BLE Error:', error);
-      this.updateStatus(`Error: ${error.message}`, 'error');
+      this.updateStatus(`Error: ${escapeHtml(error.message)}`, 'error');
+    } finally {
+      button.disabled = false;
     }
   }
+
+  // Connects (or reuses the connection from a previous attempt) and subscribes to status updates.
+  async connect() {
+    if (this.device?.gatt.connected && this.service) {
+      return;
+    }
+    this.updateStatus('Requesting Bluetooth device...');
+    this.device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }] });
+
+    this.updateStatus('Connecting to the feeder...');
+    const server = await this.device.gatt.connect();
+    this.service = await server.getPrimaryService(SERVICE_UUID);
+
+    const status = await this.service.getCharacteristic(STATUS_UUID);
+    await status.startNotifications();
+    status.addEventListener('characteristicvaluechanged', (event) => {
+      this.handleStatus(new TextDecoder('utf-8').decode(event.target.value));
+    });
+  }
+
+  // Status protocol: see src/BluetoothProvisioningService.h.
+  handleStatus(message) {
+    if (message === 'CONNECTING') {
+      this.updateStatus('The feeder is joining your WiFi network...');
+      return;
+    }
+    if (message.startsWith('OK:')) {
+      const ip = escapeHtml(message.slice(3));
+      const host = escapeHtml(this.hostname);
+      this.updateStatus(`
+          <strong class="text-green-300 text-base block mb-2">✅ Connected to WiFi!</strong>
+          <div class="flex flex-col gap-1">
+              <span>Direct IP: <a href="http://${ip}" class="text-blue-400 hover:text-blue-300 underline underline-offset-2">http://${ip}</a></span>
+              <span>mDNS: <a href="http://${host}.local" class="text-blue-400 hover:text-blue-300 underline underline-offset-2">http://${host}.local</a></span>
+          </div>
+          <em class="block mt-3 text-slate-400">The feeder is restarting. Redirecting in 8 seconds...</em>
+      `, 'success');
+      setTimeout(() => {
+        window.location.href = `http://${message.slice(3)}`;
+      }, 8000);
+      return;
+    }
+    const errors = {
+      'ERROR:INVALID': 'The feeder rejected the settings. Check the network name and hostname.',
+      'ERROR:NO_NETWORK': 'The feeder couldn\'t find that WiFi network. Check the name, and that it\'s a 2.4 GHz network.',
+      'ERROR:FAILED': 'The feeder couldn\'t connect. Check the password and try again.',
+    };
+    this.updateStatus(errors[message] ?? `Unexpected response: ${escapeHtml(message)}`, 'error');
+  }
+}
+
+const HOSTNAME_PATTERN = /^(?!-)[a-z0-9-]{1,32}(?<!-)$/;
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
 
 customElements.define('kibble-shack-provisioning', KibbleShackProvisioning);

@@ -11,6 +11,7 @@
 #include "feeder/FeedScheduler.h"
 #include "feeder/FeederService.h"
 #include "hardware/ContinuousServoController.h"
+#include "hardware/HoldButton.h"
 #include "hardware/Pins.h"
 
 #include "pageHandlers/ClockPageHandler.h"
@@ -39,7 +40,20 @@ HistoryPageHandler historyHandler(&history);
 ClockPageHandler clockHandler(&deviceClock);
 SchedulePageHandler scheduleHandler(&scheduler, &deviceClock);
 
-volatile bool deviceProvisioned = false;
+// Hold BOOT for 5 s while running to forget the Wi-Fi settings and go back to BLE setup.
+constexpr uint32_t kWifiResetHoldMs = 5000;
+HoldButton resetButton(Pins::kResetButton, kWifiResetHoldMs);
+
+void forgetWifiAndRestart()
+{
+    Serial.println("[SYSTEM] Reset button held: forgetting Wi-Fi settings and restarting");
+    ConfigurationManager network("network");
+    network.begin();
+    network.clearAll();
+    network.end();
+    delay(100); // let the log line out
+    ESP.restart();
+}
 
 void setup()
 {
@@ -47,6 +61,7 @@ void setup()
 
     // Motor off before anything else, so a reset mid-dispense never leaves it running.
     feeder.begin();
+    resetButton.begin();
     deviceClock.begin();
     scheduler.begin();
 
@@ -107,29 +122,29 @@ void loop()
         netConfig->loop();
         apiHost.handle();
     }
-    else
+    else if (bleService != nullptr)
     {
-        static bool loggedWaiting = false;
-        if (!loggedWaiting)
-        {
-            Serial.println("[SYSTEM] Network not initialized, waiting for BLE provisioning");
-            loggedWaiting = true;
-        }
+        bleService->loop();
     }
 
     deviceClock.loop();
     scheduler.loop();
     feeder.loop();
 
-    if (deviceProvisioned)
+    static bool loggedHold = false;
+    if (resetButton.update())
     {
-        delay(500);
-        ESP.restart();
+        forgetWifiAndRestart();
     }
+    else if (resetButton.isHeld() != loggedHold)
+    {
+        loggedHold = resetButton.isHeld();
+        if (loggedHold)
+        {
+            Serial.println("[SYSTEM] Reset button pressed: keep holding 5 s to forget Wi-Fi");
+        }
+    }
+
     // Short tick so feed pulses stay accurate; never block longer here.
     delay(10);
-
-    // if (false) {
-    //     webSocketHandler.broadcast("{\"event\":\"sound_detected\"}");
-    // }
 }

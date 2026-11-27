@@ -25,7 +25,7 @@ pio run -t uploadfs          # flash data/ to LittleFS
 pio device monitor           # serial log, 115200 baud, exception decoder on
 cd frontend && npm run build # tsc -b + vite build -> ../data
 cd frontend && npm run dev   # UI dev server; proxies /api and /ws to DEVICE_URL (default http://kibbleshack.local)
-cd pages && npm run build    # vite build -> provisioning page
+cd pages && npm run build    # vite build -> ../docs (GitHub Pages); never point it at ../data
 ```
 
 After changing firmware, `pio run` must succeed. After changing the frontend, `npm run build` (which type-checks) must succeed.
@@ -36,6 +36,7 @@ After changing firmware, `pio run` must succeed. After changing the frontend, `n
 - **Servo:** 360° continuous-rotation servo, signal on **GPIO 13** (`Pins::kServo`), 50 Hz, 500–2500 µs pulses. The pulse sets speed and direction, not position. There is **no position feedback**.
 - **Stop point:** the neutral pulse varies from servo to servo and drifts, so `90` may still creep. Store a calibrated stop value in NVS, and **detach the servo signal when idle** so it can't creep or hum.
 - **Power:** the servo has its own 5–6 V supply, with ground shared with the ESP32. Never power the servo from the ESP32's 5 V/3.3 V pins. Put a bulk capacitor (470–1000 µF) near the servo. A stalled auger draws high current, so firmware must assume brown-outs and resets can happen in the middle of a dispense.
+- **Reset button:** the DevKit's BOOT button (GPIO 0, `Pins::kResetButton`). Holding it 5 s while running forgets the Wi-Fi settings (clears the `network` namespace) and restarts into BLE setup. Feeder settings, schedule and clock are kept. Holding it during power-on or reset enters the ROM flashing mode instead, so it can only be used after boot.
 - **Sensors:** none yet. Portions are given in **grams** and converted to forward run time using a hand-calibrated `gramsPerSecond`. Safety limits stay in motor time (ms), so a wrong calibration can't defeat them. The rate depends on `feedSpeed`, the pulse settings, the stop point and the kibble, so **recalibrate after changing any of them or switching food**. The design must let a sensor-based strategy be added later (auger turn counter, bowl load cell, reservoir level) without rewriting the feeder logic.
 
 ## Firmware architecture rules
@@ -57,7 +58,7 @@ After changing firmware, `pio run` must succeed. After changing the frontend, `n
 - **Time:** `ClockService` runs NTP via `configTzTime()` (pool.ntp.org, time.google.com) with a POSIX TZ string stored in NVS (default `UTC0`). There is no RTC, so after every boot the clock is unknown until the first sync: anything date-based must check `isValid()`, and the scheduler does nothing until then. Read the wall clock outside `portENTER_CRITICAL` sections, because it may block.
 - **Persistence:** NVS through `ConfigurationManager`. Use one namespace per concern: `network` (ssid, password, hostname), `feeder` (settings, `usage24h` blob), `schedule` (`slots` blob, versioned), `clock` (`tz`). Fixed-layout structs are stored as blobs with `getBytes`/`putBytes`; bump the version when a layout changes. NVS keys are at most 15 characters. Keep frequently changing data (feed history) in a RAM ring buffer. Write to flash only on config changes and at most once per feed, never per tick, to limit flash wear. Do NVS writes from the loop task: handlers set a dirty flag.
 - **API shape:** REST JSON under `/api/*`, and push events over WebSocket `/ws` as `{"event": "...", ...}` (`feed_started`, `feed_done`, `feed_missed`, `fault`). `GET` requests must not move the motor. Build JSON with ArduinoJson rather than string concatenation.
-- **Provisioning:** if NVS has no network credentials, the device advertises over BLE as `Kibble Shack`. It receives `ssid;;;password;;;hostname`, saves them in the `network` namespace and restarts. Web Bluetooth needs HTTPS, which is why the provisioning page lives on GitHub Pages rather than on the device.
+- **Provisioning:** if NVS has no network credentials, the device advertises over BLE as `Kibble Shack`. The page writes `ssid;;;password;;;hostname`. The BLE callback only parses it; the loop task then tries to join Wi-Fi with Bluetooth still up, and reports on the status characteristic: `CONNECTING`, then `OK:<ip>` or `ERROR:INVALID|NO_NETWORK|FAILED` (20 s timeout). Credentials are saved only after a successful connection, followed by a restart 2 s later, so a mistake can simply be retried. Hostnames are mDNS-safe: lowercase letters, digits and hyphens, at most 32. The protocol is documented in `BluetoothProvisioningService.h`; change the firmware and `pages/src/main.js` together. Web Bluetooth needs HTTPS, which is why the provisioning page lives on GitHub Pages rather than on the device.
 
 ## Feeder API
 
@@ -104,11 +105,6 @@ WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGra
 - The whole UI is served from the ESP32's LittleFS. Keep the bundle small (about 23 KB gzipped now) and avoid heavy dependencies: icons are inline SVG paths in `components/Icon.tsx`. Vite gzips everything, and the device serves the `.gz` files. `ApiHost` caches `/assets/*` forever (hashed names) and serves `index.html` with `no-cache`, so a newly flashed UI shows up straight away.
 - Type the API in `src/types.ts` to match the firmware's JSON exactly.
 
-## Known issues
-
-- `pages/vite.config.js` builds into `../data` with `emptyOutDir`, so it overwrites the device UI. It should build into `../docs`.
-- The provisioning page waits for an IP-address notification that the firmware never sends, because the device restarts right after saving credentials.
-
 ## Roadmap
 
 1. ~~**Motor foundation:**~~ *(done)* add a `FeederService` with a command queue, the state machine, anti-jam pulses, safety limits, servo detach when idle, and a calibrated stop point. Remove `GET /api/feeder/test`.
@@ -116,5 +112,5 @@ WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGra
 3. ~~**Clock and schedule:**~~ *(done)* add NTP and a time zone setting. Support creating, listing, updating and deleting schedule slots (time, grams, enabled, last-run date), with skip-and-log for missed meals.
 4. ~~**Events and history:**~~ *(done)* typed events to WebSocket and a RAM ring-buffer history, `GET /api/history`, and a dashboard-ready `GET /api/feeder/status`.
 5. ~~**Web UI:**~~ *(done)* replace the demo with a dashboard: a feed-now button for meals and snacks, a schedule editor, a calibration wizard, history, and device status.
-6. **Provisioning polish:** fix the two provisioning known issues, and add a factory reset (hold a button at boot) that clears the `network` namespace.
+6. ~~**Provisioning polish:**~~ *(done)* the provisioning page builds into `docs/`; the device tests credentials before saving and reports the IP or an error over BLE; holding BOOT for 5 s forgets the Wi-Fi settings.
 7. **Sensors (later):** add an auger turn counter for repeatable portions and jam detection, a bowl load cell, and a reservoir level warning.
