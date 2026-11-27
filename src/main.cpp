@@ -6,6 +6,8 @@
 #include "ConfigurationManager.h"
 #include "NetworkConfigurationManager.h"
 #include "clock/ClockService.h"
+#include "feeder/FeedEvent.h"
+#include "feeder/FeedHistory.h"
 #include "feeder/FeedScheduler.h"
 #include "feeder/FeederService.h"
 #include "hardware/ContinuousServoController.h"
@@ -14,6 +16,7 @@
 #include "pageHandlers/ClockPageHandler.h"
 #include "pageHandlers/ControlPageHandler.h"
 #include "pageHandlers/FeederPageHandler.h"
+#include "pageHandlers/HistoryPageHandler.h"
 #include "pageHandlers/SchedulePageHandler.h"
 #include "pageHandlers/StatusPageHandler.h"
 #include "pageHandlers/WebSocketPageHandler.h"
@@ -25,12 +28,14 @@ ContinuousServoController servoController(Pins::kServo);
 ClockService deviceClock;
 FeederService feeder(servoController, deviceClock);
 FeedScheduler scheduler(feeder, deviceClock);
+FeedHistory history(deviceClock);
 ApiHost apiHost(80);
 
 WebSocketPageHandler webSocketHandler;
 StatusPageHandler statusHandler;
 ControlPageHandler controlHandler(&webSocketHandler);
-FeederPageHandler feederHandler(&feeder);
+FeederPageHandler feederHandler(&feeder, &scheduler, &deviceClock);
+HistoryPageHandler historyHandler(&history);
 ClockPageHandler clockHandler(&deviceClock);
 SchedulePageHandler scheduleHandler(&scheduler, &deviceClock);
 
@@ -44,6 +49,14 @@ void setup()
     feeder.begin();
     deviceClock.begin();
     scheduler.begin();
+
+    // Every feeder event goes to the history and to WebSocket clients.
+    auto onFeedEvent = [](const FeedEvent &event) {
+        history.record(event);
+        webSocketHandler.broadcast(toJson(event));
+    };
+    feeder.onEvent(onFeedEvent);
+    scheduler.onEvent(onFeedEvent);
 
     if (!LittleFS.begin(true))
     {
@@ -69,11 +82,10 @@ void setup()
             apiHost.addHandler(&feederHandler);
             apiHost.addHandler(&scheduleHandler);
             apiHost.addHandler(&clockHandler);
+            apiHost.addHandler(&historyHandler);
             apiHost.addHandler(&controlHandler);
             apiHost.begin();
         }
-        feeder.onEvent([](const String &json) { webSocketHandler.broadcast(json); });
-        scheduler.onEvent([](const String &json) { webSocketHandler.broadcast(json); });
     }
     else
     {

@@ -1,7 +1,8 @@
 #include "FeedScheduler.h"
 
-#include <ArduinoJson.h>
 #include <algorithm>
+
+#include "FeedEvent.h"
 
 #include "../ConfigurationManager.h"
 
@@ -75,7 +76,7 @@ void FeedScheduler::check() {
             continue;
         }
 
-        const FeedResult result = _feeder.requestGrams(slot.grams, FeedSource::Schedule);
+        const FeedResult result = _feeder.requestGrams(slot.grams, FeedSource::Schedule, slot.id);
         if (result == FeedResult::Accepted) {
             markDone(slot.id, today);
             Serial.printf("[Schedule] Slot %u (%s): dispensing %u g\n", slot.id,
@@ -106,15 +107,42 @@ void FeedScheduler::reportMissed(const ScheduleSlot &slot, const char *reason) {
     const String time = formatTime(slot.hour, slot.minute);
     Serial.printf("[Schedule] Slot %u (%s, %u g) missed: %s\n", slot.id, time.c_str(), slot.grams, reason);
 
-    JsonDocument doc;
-    doc["event"] = "feed_missed";
-    doc["slotId"] = slot.id;
-    doc["time"] = time;
-    doc["grams"] = slot.grams;
-    doc["reason"] = reason;
-    String json;
-    serializeJson(doc, json);
-    emit(json);
+    FeedEvent event{FeedEventType::Missed};
+    event.source = FeedSource::Schedule;
+    event.slotId = slot.id;
+    event.hour = slot.hour;
+    event.minute = slot.minute;
+    event.grams = slot.grams;
+    event.reason = reason;
+    emit(event);
+}
+
+bool FeedScheduler::nextSlot(ScheduleSlot &next, bool &tomorrow) {
+    struct tm local;
+    if (!_clock.localTime(local)) {
+        return false;
+    }
+    const uint32_t today = dateOf(local);
+    const int nowMinutes = local.tm_hour * 60 + local.tm_min;
+
+    const std::vector<ScheduleSlot> sorted = slots(); // sorted by time
+    for (const ScheduleSlot &slot : sorted) {
+        // Still due today: not run yet and not past the late tolerance.
+        if (slot.enabled && slot.lastRunDate != today &&
+            slot.hour * 60 + slot.minute + kLateToleranceMinutes >= nowMinutes) {
+            next = slot;
+            tomorrow = false;
+            return true;
+        }
+    }
+    for (const ScheduleSlot &slot : sorted) {
+        if (slot.enabled) {
+            next = slot;
+            tomorrow = true;
+            return true;
+        }
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -285,8 +313,8 @@ void FeedScheduler::save() {
     cfg.end();
 }
 
-void FeedScheduler::emit(const String &json) {
+void FeedScheduler::emit(const FeedEvent &event) {
     if (_eventSink) {
-        _eventSink(json);
+        _eventSink(event);
     }
 }

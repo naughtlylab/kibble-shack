@@ -8,7 +8,7 @@ Automated cat feeder. A 3D-printed chassis holds a kibble reservoir that feeds a
 |---|---|
 | `src/` | ESP32 firmware (PlatformIO, Arduino framework, C++17) |
 | `src/hardware/` | Hardware setup: pin assignments (`Pins.h`) and low-level device drivers (`ContinuousServoController`). No feeding rules here |
-| `src/feeder/` | Feeder logic: `FeederService` (queue, state machine, safety limits, settings) and `FeedScheduler` (daily meal slots). Talks to hardware only through the drivers in `src/hardware/` |
+| `src/feeder/` | Feeder logic: `FeederService` (queue, state machine, safety limits, settings) `FeedScheduler` (daily meal slots), `FeedEvent` (typed events) and `FeedHistory` (RAM log). Talks to hardware only through the drivers in `src/hardware/` |
 | `src/clock/` | `ClockService`: NTP wall-clock time and the stored time zone |
 | `src/pageHandlers/` | One class per HTTP/WebSocket route group, each derived from `BasePageHandler` |
 | `frontend/` | Device web UI: Preact, `@preact/signals`, Tailwind v4, TypeScript. Builds gzipped files into `data/` |
@@ -62,7 +62,7 @@ After changing firmware, `pio run` must succeed. After changing the frontend, `n
 
 | Endpoint | Body | Result |
 |---|---|---|
-| `GET /api/feeder/status` | | state, current feed progress in ms and grams, `last24hMs`/`last24hGrams`, `msSinceLastFeed`, `calibration`, settings |
+| `GET /api/feeder/status` | | the dashboard snapshot: state, current feed progress in ms and grams (and `slotId` if scheduled), `last24hMs`/`last24hGrams`, `msSinceLastFeed`, `clockSynced`, `nextMeal` (`{slotId, time, grams, tomorrow}` or null), `calibration`, settings |
 | `POST /api/feeder/meal` | | dispenses `mealGrams`: `202`, or `409` `not_calibrated`/`busy`/`too_soon`/`daily_limit` |
 | `POST /api/feeder/snack` | | dispenses `snackGrams`, same results as meal |
 | `POST /api/feeder/dispense` | `{"grams": >0}` | same results as meal |
@@ -84,10 +84,13 @@ JSON endpoints need `Content-Type: application/json` and a body (send `{}` if th
 | `DELETE /api/schedule?id=N` | | `200`, `404` unknown id |
 | `GET /api/clock` | | `{"synced", "epoch", "localTime", "timeZone"}` |
 | `POST /api/clock` | `{"timeZone": "CET-1CEST,M3.5.0,M10.5.0/3"}` | `202`, applied and saved on the next loop tick |
+| `GET /api/history?limit=N` | | newest first: `{"capacity", "entries": [{"seq", "type": "fed"\|"rejected"\|"missed", "time" (local ISO or null), "uptimeMs", "source", "slotId"?, "slotTime"?, "targetMs", "dispensedMs", "grams"?, "stoppedEarly", "reason"?}]}` |
 
 Settings (NVS namespace `feeder`): `stopPulseUs`, `feedSpeed` (sign = dispensing direction), `pulseForwardMs`, `pulseReverseMs`, `gramsPerSecond` (0 = not calibrated; can also be set directly), `mealGrams`, `snackGrams`, `maxRunMs`, `dailyMaxMs`, `minIntervalMs`. Ranges are checked in `FeederService::validate()`.
 
-WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGrams` once calibrated, `stoppedEarly`), `feed_rejected` (with `reason`), `feed_missed` (with `slotId`, `time`, `grams`, `reason`), `settings_updated`.
+WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGrams` once calibrated, `stoppedEarly`), `feed_rejected` (with `reason`), `feed_missed` (with `time`, `grams`, `reason`), `settings_updated`. Scheduled feeds also carry `slotId`.
+
+**Events flow one way:** `FeederService` and `FeedScheduler` emit typed `FeedEvent`s, and the sink in `main.cpp` records each one in `FeedHistory` and broadcasts `toJson(event)` on `/ws`. Add new event kinds to `FeedEvent`, not as ad-hoc JSON. `FeedHistory` keeps the last 64 completed, rejected and missed feeds (not jogs) since boot, in RAM only.
 
 ## Frontend rules
 
@@ -107,7 +110,7 @@ WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGra
 1. ~~**Motor foundation:**~~ *(done)* add a `FeederService` with a command queue, the state machine, anti-jam pulses, safety limits, servo detach when idle, and a calibrated stop point. Remove `GET /api/feeder/test`.
 2. ~~**Calibration:**~~ *(done)* run the auger for a fixed time, have the user weigh the output, and store the grams-per-second result. Portions are given in grams and converted to run time.
 3. ~~**Clock and schedule:**~~ *(done)* add NTP and a time zone setting. Support creating, listing, updating and deleting schedule slots (time, grams, enabled, last-run date), with skip-and-log for missed meals.
-4. **Events and history:** add WebSocket events, a RAM ring-buffer history, `GET /api/history`, and `GET /api/feeder` for status.
+4. ~~**Events and history:**~~ *(done)* typed events to WebSocket and a RAM ring-buffer history, `GET /api/history`, and a dashboard-ready `GET /api/feeder/status`.
 5. **Web UI:** replace the demo with a dashboard: a feed-now button for meals and snacks, a schedule editor, a calibration wizard, history, and device status.
 6. **Provisioning polish:** fix the two provisioning known issues, and add a factory reset (hold a button at boot) that clears the `network` namespace.
 7. **Sensors (later):** add an auger turn counter for repeatable portions and jam detection, a bowl load cell, and a reservoir level warning.

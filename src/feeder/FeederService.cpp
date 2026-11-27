@@ -1,6 +1,6 @@
 #include "FeederService.h"
+#include "FeedEvent.h"
 
-#include <ArduinoJson.h>
 #include <esp_timer.h>
 
 #include "../ConfigurationManager.h"
@@ -8,12 +8,6 @@
 namespace {
 constexpr uint64_t kHourMs = 3600000ULL;
 constexpr uint64_t kDayHours = 24;
-
-String toJson(JsonDocument &doc) {
-    String out;
-    serializeJson(doc, out);
-    return out;
-}
 } // namespace
 
 const char *toString(FeedSource source) {
@@ -93,7 +87,7 @@ FeedResult FeederService::requestSnack() {
     return requestGrams(static_cast<float>(settings().snackGrams), FeedSource::Manual);
 }
 
-FeedResult FeederService::requestGrams(float grams, FeedSource source) {
+FeedResult FeederService::requestGrams(float grams, FeedSource source, uint8_t slotId) {
     const FeederSettings s = settings();
     if (!s.calibrated()) {
         return FeedResult::NotCalibrated;
@@ -105,13 +99,14 @@ FeedResult FeederService::requestGrams(float grams, FeedSource source) {
     if (ms > kHardMaxRunMs) {
         return FeedResult::ExceedsMaxRun;
     }
-    return requestDispense(static_cast<uint32_t>(lroundf(ms)), source);
+    return requestDispense(static_cast<uint32_t>(lroundf(ms)), source, slotId);
 }
 
-FeedResult FeederService::requestDispense(uint32_t durationMs, FeedSource source) {
+FeedResult FeederService::requestDispense(uint32_t durationMs, FeedSource source, uint8_t slotId) {
     Command cmd{};
     cmd.type = CommandType::Dispense;
     cmd.source = source;
+    cmd.slotId = slotId;
     cmd.durationMs = durationMs;
     return enqueueMotion(cmd);
 }
@@ -407,11 +402,11 @@ void FeederService::handleCommand(const Command &cmd) {
         if (result == FeedResult::Accepted) {
             startMotion(cmd);
         } else {
-            JsonDocument doc;
-            doc["event"] = "feed_rejected";
-            doc["source"] = toString(cmd.source);
-            doc["reason"] = toString(result);
-            emit(toJson(doc));
+            FeedEvent event{FeedEventType::Rejected};
+            event.source = cmd.source;
+            event.slotId = cmd.slotId;
+            event.reason = toString(result);
+            emit(event);
         }
         break;
     }
@@ -423,9 +418,7 @@ void FeederService::handleCommand(const Command &cmd) {
         _servo.setStopPulse(cmd.settings.stopPulseUs);
         saveSettings(cmd.settings);
 
-        JsonDocument doc;
-        doc["event"] = "settings_updated";
-        emit(toJson(doc));
+        emit(FeedEvent{FeedEventType::SettingsUpdated});
         break;
     }
     }
@@ -445,6 +438,7 @@ void FeederService::startMotion(const Command &cmd) {
     }
     _status.state = FeederState::Dispensing;
     _status.source = cmd.source;
+    _status.slotId = cmd.slotId;
     _status.targetMs = cmd.durationMs;
     _status.dispensedMs = 0;
     portEXIT_CRITICAL(&_mux);
@@ -454,11 +448,11 @@ void FeederService::startMotion(const Command &cmd) {
 
     Serial.printf("[Feeder] Start %s: %u ms at speed %d\n", toString(cmd.source), cmd.durationMs, _speed);
 
-    JsonDocument doc;
-    doc["event"] = "feed_started";
-    doc["source"] = toString(cmd.source);
-    doc["targetMs"] = cmd.durationMs;
-    emit(toJson(doc));
+    FeedEvent event{FeedEventType::Started};
+    event.source = cmd.source;
+    event.slotId = cmd.slotId;
+    event.targetMs = cmd.durationMs;
+    emit(event);
 }
 
 void FeederService::finish(bool stoppedEarly) {
@@ -485,16 +479,16 @@ void FeederService::finish(bool stoppedEarly) {
     Serial.printf("[Feeder] %s %s: %u/%u ms\n", stoppedEarly ? "Stopped" : "Done",
                   toString(snapshot.source), snapshot.dispensedMs, snapshot.targetMs);
 
-    JsonDocument doc;
-    doc["event"] = "feed_done";
-    doc["source"] = toString(snapshot.source);
-    doc["dispensedMs"] = snapshot.dispensedMs;
-    doc["targetMs"] = snapshot.targetMs;
+    FeedEvent event{FeedEventType::Done};
+    event.source = snapshot.source;
+    event.slotId = snapshot.slotId;
+    event.targetMs = snapshot.targetMs;
+    event.dispensedMs = snapshot.dispensedMs;
     if (s.calibrated() && snapshot.source != FeedSource::Jog) {
-        doc["dispensedGrams"] = s.msToGrams(snapshot.dispensedMs);
+        event.grams = s.msToGrams(snapshot.dispensedMs);
     }
-    doc["stoppedEarly"] = stoppedEarly;
-    emit(toJson(doc));
+    event.stoppedEarly = stoppedEarly;
+    emit(event);
 }
 
 void FeederService::setState(FeederState state) {
@@ -503,9 +497,9 @@ void FeederService::setState(FeederState state) {
     portEXIT_CRITICAL(&_mux);
 }
 
-void FeederService::emit(const String &json) {
+void FeederService::emit(const FeedEvent &event) {
     if (_eventSink) {
-        _eventSink(json);
+        _eventSink(event);
     }
 }
 

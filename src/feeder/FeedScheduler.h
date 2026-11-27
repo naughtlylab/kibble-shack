@@ -29,8 +29,6 @@ public:
     static constexpr int kLateToleranceMinutes = 2;
     static constexpr uint16_t kMaxSlotGrams = 500;
 
-    using EventSink = std::function<void(const String &json)>;
-
     FeedScheduler(FeederService &feeder, ClockService &clock);
 
     // Loads slots from NVS.
@@ -38,7 +36,7 @@ public:
     // Checks slots once a second and saves changes. Loop task only.
     void loop();
 
-    void onEvent(EventSink sink) { _eventSink = std::move(sink); }
+    void onEvent(FeedEventSink sink) { _eventSink = std::move(sink); }
 
     // Safe from any task. Each returns nullptr on success, otherwise why it was refused.
     std::vector<ScheduleSlot> slots();
@@ -47,12 +45,16 @@ public:
     const char *updateSlot(const ScheduleSlot &slot, ScheduleSlot &updated);
     bool removeSlot(uint8_t id);
 
+    // The next enabled slot that will fire, today or tomorrow. False if there is
+    // none or the clock isn't synced.
+    bool nextSlot(ScheduleSlot &slot, bool &tomorrow);
+
     static uint32_t dateOf(const struct tm &local);
 
 private:
     FeederService &_feeder;
     ClockService &_clock;
-    EventSink _eventSink;
+    FeedEventSink _eventSink;
 
     // Guarded by _mux.
     portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
@@ -75,5 +77,5 @@ private:
 
     void load();
     void save();
-    void emit(const String &json);
+    void emit(const FeedEvent &event);
 };

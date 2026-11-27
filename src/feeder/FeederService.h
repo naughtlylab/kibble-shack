@@ -42,6 +42,7 @@ struct FeederSettings {
 struct FeederStatus {
     FeederState state = FeederState::Idle;
     FeedSource source = FeedSource::Manual;
+    uint8_t slotId = 0;           // schedule slot of the current/last run, 0 if none
     uint32_t targetMs = 0;
     uint32_t dispensedMs = 0;     // forward time in the current/last run
     uint32_t last24hMs = 0;       // forward time counted toward the daily limit
@@ -49,6 +50,10 @@ struct FeederStatus {
     uint32_t feedsSinceBoot = 0;
     uint32_t calibrationRunMs = 0; // forward time of the last calibration run, 0 if none
 };
+
+// Defined in FeedEvent.h.
+struct FeedEvent;
+using FeedEventSink = std::function<void(const FeedEvent &event)>;
 
 const char *toString(FeedSource source);
 const char *toString(FeederState state);
@@ -71,20 +76,19 @@ public:
     static constexpr uint32_t kMinCalibrationRunMs = 3000;
     static constexpr uint32_t kDefaultCalibrationRunMs = 10000;
 
-    using EventSink = std::function<void(const String &json)>;
-
     FeederService(ContinuousServoController &servo, ClockService &clock);
 
     // Stops the servo and loads settings and daily usage. Call first thing in setup().
     void begin();
     void loop();
 
-    void onEvent(EventSink sink) { _eventSink = std::move(sink); }
+    void onEvent(FeedEventSink sink) { _eventSink = std::move(sink); }
 
     FeedResult requestMeal();
     FeedResult requestSnack();
-    FeedResult requestGrams(float grams, FeedSource source);
-    FeedResult requestDispense(uint32_t durationMs, FeedSource source);
+    // slotId identifies the schedule slot for scheduled feeds (0 otherwise).
+    FeedResult requestGrams(float grams, FeedSource source, uint8_t slotId = 0);
+    FeedResult requestDispense(uint32_t durationMs, FeedSource source, uint8_t slotId = 0);
     // Run at an arbitrary speed for testing direction and calibrating the stop point.
     FeedResult requestJog(int speedPercent, uint32_t durationMs);
     // Dispense for a fixed time, with the normal pulse pattern, into a cup to be weighed.
@@ -111,6 +115,7 @@ private:
     struct Command {
         CommandType type;
         FeedSource source;
+        uint8_t slotId;
         int8_t speed;
         uint32_t durationMs;
         FeederSettings settings;
@@ -120,7 +125,7 @@ private:
     ClockService &_clock;
     QueueHandle_t _queue = nullptr;
     portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
-    EventSink _eventSink;
+    FeedEventSink _eventSink;
 
     // Shared with other tasks; guarded by _mux.
     FeederSettings _settings;
@@ -169,5 +174,5 @@ private:
     void loadUsage();
     void saveUsage();
 
-    void emit(const String &json);
+    void emit(const FeedEvent &event);
 };

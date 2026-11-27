@@ -20,7 +20,8 @@ void writeSettings(JsonObject obj, const FeederSettings &s) {
 
 } // namespace
 
-FeederPageHandler::FeederPageHandler(FeederService *feeder) : _feeder(feeder) {}
+FeederPageHandler::FeederPageHandler(FeederService *feeder, FeedScheduler *scheduler, ClockService *clock)
+    : _feeder(feeder), _scheduler(scheduler), _clock(clock) {}
 
 void FeederPageHandler::registerRoutes(AsyncWebServer &server) {
     _server = &server;
@@ -73,6 +74,25 @@ void FeederPageHandler::handleGetStatus(AsyncWebServerRequest *request) {
     } else {
         doc["msSinceLastFeed"] = nullptr;
     }
+    if (status.slotId != 0) {
+        doc["slotId"] = status.slotId;
+    }
+
+    doc["clockSynced"] = _clock->isValid();
+    ScheduleSlot next;
+    bool tomorrow;
+    if (_scheduler->nextSlot(next, tomorrow)) {
+        char time[6];
+        snprintf(time, sizeof(time), "%02u:%02u", next.hour, next.minute);
+        JsonObject nextMeal = doc["nextMeal"].to<JsonObject>();
+        nextMeal["slotId"] = next.id;
+        nextMeal["time"] = time;
+        nextMeal["grams"] = next.grams;
+        nextMeal["tomorrow"] = tomorrow;
+    } else {
+        doc["nextMeal"] = nullptr;
+    }
+
     JsonObject calibration = doc["calibration"].to<JsonObject>();
     calibration["calibrated"] = settings.calibrated();
     calibration["gramsPerSecond"] = settings.gramsPerSecond;

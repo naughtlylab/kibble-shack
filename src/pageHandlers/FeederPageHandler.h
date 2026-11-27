@@ -4,12 +4,14 @@
 #include <ArduinoJson.h>
 
 #include "../BasePageHandler.h"
+#include "../clock/ClockService.h"
+#include "../feeder/FeedScheduler.h"
 #include "../feeder/FeederService.h"
 
 // HTTP API for the feeder. Handlers run on the async_tcp task, so they only
 // validate input, hand a request to FeederService and reply right away.
 //
-//   GET  /api/feeder/status    state, usage and settings
+//   GET  /api/feeder/status    state, usage, clock, next meal, calibration and settings
 //   POST /api/feeder/meal      dispense mealGrams
 //   POST /api/feeder/snack     dispense snackGrams
 //   POST /api/feeder/dispense  {"grams": >0}
@@ -21,6 +23,8 @@
 class FeederPageHandler : public BasePageHandler {
 private:
     FeederService *_feeder;
+    FeedScheduler *_scheduler;
+    ClockService *_clock;
 
     void handleGetStatus(AsyncWebServerRequest *request);
     void handleFeedResult(AsyncWebServerRequest *request, FeedResult result);
@@ -32,6 +36,6 @@ private:
     void addJsonRoute(const char *uri, void (FeederPageHandler::*fn)(AsyncWebServerRequest *, JsonVariant &));
 
 public:
-    explicit FeederPageHandler(FeederService *feeder);
+    FeederPageHandler(FeederService *feeder, FeedScheduler *scheduler, ClockService *clock);
     void registerRoutes(AsyncWebServer &server) override;
 };
