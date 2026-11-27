@@ -1,0 +1,101 @@
+# Kibble Shack
+
+Automated cat feeder. A 3D-printed chassis holds a kibble reservoir that feeds an auger screw. A high-torque 360° continuous-rotation servo turns the auger. An ESP32 runs the firmware and serves a web UI on the local network. First-time Wi-Fi setup is done over Bluetooth LE.
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `src/` | ESP32 firmware (PlatformIO, Arduino framework, C++17) |
+| `src/hardware/` | Hardware setup: pin assignments (`Pins.h`) and low-level device drivers (`ContinuousServoController`). No feeding rules here |
+| `src/feeder/` | Feeder logic: `FeederService` (queue, state machine, safety limits, settings). Talks to hardware only through the drivers in `src/hardware/` |
+| `src/pageHandlers/` | One class per HTTP/WebSocket route group, each derived from `BasePageHandler` |
+| `frontend/` | Device web UI: Preact, `@preact/signals`, Tailwind v4, TypeScript. Builds gzipped files into `data/` |
+| `data/` | LittleFS image served by the ESP32. **Build output, do not edit by hand** |
+| `pages/` | BLE provisioning page (Lit + Web Bluetooth), hosted on GitHub Pages from `docs/` |
+| `docs/` | GitHub Pages output for `pages/`. **Build output** |
+
+## Commands
+
+```sh
+pio run                      # compile firmware
+pio run -t upload            # flash firmware (/dev/ttyUSB0)
+pio run -t uploadfs          # flash data/ to LittleFS
+pio device monitor           # serial log, 115200 baud, exception decoder on
+cd frontend && npm run build # tsc -b + vite build -> ../data
+cd pages && npm run build    # vite build -> provisioning page
+```
+
+After changing firmware, `pio run` must succeed. After changing the frontend, `npm run build` (which type-checks) must succeed.
+
+## Hardware constraints
+
+- **Board:** ESP32 DevKit (`esp32dev`), partition table `huge_app.csv`, LittleFS.
+- **Servo:** 360° continuous-rotation servo, signal on **GPIO 13** (`Pins::kServo`), 50 Hz, 500–2500 µs pulses. The pulse sets speed and direction, not position. There is **no position feedback**.
+- **Stop point:** the neutral pulse varies from servo to servo and drifts, so `90` may still creep. Store a calibrated stop value in NVS, and **detach the servo signal when idle** so it can't creep or hum.
+- **Power:** the servo has its own 5–6 V supply, with ground shared with the ESP32. Never power the servo from the ESP32's 5 V/3.3 V pins. Put a bulk capacitor (470–1000 µF) near the servo. A stalled auger draws high current, so firmware must assume brown-outs and resets can happen in the middle of a dispense.
+- **Sensors:** none yet. Portions are given in **grams** and converted to forward run time using a hand-calibrated `gramsPerSecond`. Safety limits stay in motor time (ms), so a wrong calibration can't defeat them. The rate depends on `feedSpeed`, the pulse settings, the stop point and the kibble, so **recalibrate after changing any of them or switching food**. The design must let a sensor-based strategy be added later (auger turn counter, bowl load cell, reservoir level) without rewriting the feeder logic.
+
+## Firmware architecture rules
+
+- **Only one thing moves the motor.** All dispensing goes through `FeederService` (`src/feeder/`), which owns `ContinuousServoController`. HTTP handlers, the scheduler and buttons *request* a feed and never call the servo directly.
+- **Web handlers never do the work themselves.** ESPAsyncWebServer callbacks run on the `async_tcp` task, not in `loop()`. A handler checks its input, puts a command on a FreeRTOS queue (or another thread-safe hand-off), and replies immediately with `202 Accepted`. The feeder service drains the queue from `loop()`. Never block or `delay()` inside a handler.
+- **New hardware goes in `src/hardware/`:** add its pin to `Pins.h` and keep the driver free of feeding policy. Policy (limits, timing, scheduling) goes in `src/feeder/`.
+- **Non-blocking `loop()`.** Use `millis()`-based state machines. Do not add `delay()` calls in the feeding path.
+- **Feeder state machine:** `Idle → Dispensing ↔ Reversing → Idle`. Dispense in pulses (run forward for `pulseForwardMs`, then reverse for `pulseReverseMs`) to reduce jams, because jams can't be detected without a sensor. Only forward time counts as dispensed. Add a `Fault` state when sensors arrive. Only one motion can be queued or running at a time: further requests get `busy`, and a stop cancels the queued one.
+- **Safety limits, enforced in firmware, not the UI:**
+  - a hard cap on any single continuous run (reject or truncate anything longer)
+  - no grams-based feed until calibrated (`not_calibrated`)
+  - a daily maximum of grams or seconds dispensed, which manual feeds also count against. This is a rolling 24 h window kept in RAM (hourly buckets), so it resets on reboot until the clock work in step 3
+  - a minimum interval between feeds
+  - the one exception: calibration runs go into a cup, not the bowl, so they skip the daily limit and minimum interval but still obey `maxRunMs`
+  - the servo is stopped and detached at boot, before Wi-Fi or BLE start
+  - a safety net that stops the motor after `kHardMaxActiveMs` of continuous activity, whatever the settings
+- **Missed meals are skipped, never caught up.** If a scheduled time passes while the device is off, rebooting, or has no valid clock, the meal is skipped and recorded in the history as *missed*. Each schedule slot remembers the date it last ran (in NVS), so a reboot can never feed the same slot twice.
+- **Time:** NTP via `configTzTime()`, with the time zone string stored in NVS. There is no RTC, so the scheduler does nothing until the clock is valid.
+- **Persistence:** NVS through `ConfigurationManager`. Use one namespace per concern: `network` (ssid, password, hostname), `feeder` (calibration, stop point, limits), `schedule`. NVS keys are at most 15 characters. Keep frequently changing data (feed history) in a RAM ring buffer. Write to flash only on config changes, not on every feed, to limit flash wear.
+- **API shape:** REST JSON under `/api/*`, and push events over WebSocket `/ws` as `{"event": "...", ...}` (`feed_started`, `feed_done`, `feed_missed`, `fault`). `GET` requests must not move the motor. Build JSON with ArduinoJson rather than string concatenation.
+- **Provisioning:** if NVS has no network credentials, the device advertises over BLE as `Kibble Shack`. It receives `ssid;;;password;;;hostname`, saves them in the `network` namespace and restarts. Web Bluetooth needs HTTPS, which is why the provisioning page lives on GitHub Pages rather than on the device.
+
+## Feeder API
+
+| Endpoint | Body | Result |
+|---|---|---|
+| `GET /api/feeder/status` | | state, current feed progress in ms and grams, `last24hMs`/`last24hGrams`, `msSinceLastFeed`, `calibration`, settings |
+| `POST /api/feeder/meal` | | dispenses `mealGrams`: `202`, or `409` `not_calibrated`/`busy`/`too_soon`/`daily_limit` |
+| `POST /api/feeder/snack` | | dispenses `snackGrams`, same results as meal |
+| `POST /api/feeder/dispense` | `{"grams": >0}` | same results as meal |
+| `POST /api/feeder/stop` | | `202`, stops at once and cancels a queued feed |
+| `POST /api/feeder/jog` | `{"speed": -100..100, "durationMs": ≤3000}` | for testing direction; `speed: 0` holds the stop pulse to calibrate it. Skips the minimum interval; forward jogs count toward the daily limit |
+| `POST /api/feeder/settings` | any subset of the settings fields | `202` with the merged settings, or `400` with the invalid field |
+| `POST /api/feeder/calibration/run` | `{}` or `{"durationMs": ≥3000}` (default 10000) | dispenses for that time with the normal pulse pattern, into a cup |
+| `POST /api/feeder/calibration/result` | `{"grams": weight}` | sets `gramsPerSecond` = grams ÷ forward time of the last run; `409` if there's no completed run |
+
+JSON endpoints need `Content-Type: application/json` and a body (send `{}` if there are no fields), or the web server replies `400`.
+
+Settings (NVS namespace `feeder`): `stopPulseUs`, `feedSpeed` (sign = dispensing direction), `pulseForwardMs`, `pulseReverseMs`, `gramsPerSecond` (0 = not calibrated; can also be set directly), `mealGrams`, `snackGrams`, `maxRunMs`, `dailyMaxMs`, `minIntervalMs`. Ranges are checked in `FeederService::validate()`.
+
+WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGrams` once calibrated, `stoppedEarly`), `feed_rejected` (with `reason`), `settings_updated`.
+
+## Frontend rules
+
+- Preact function components, with state in `@preact/signals` (`src/state.ts`) and API calls in `src/api/`. Use the `useQuery`/`useMutation` helpers.
+- `tsconfig` has `erasableSyntaxOnly` enabled: no `enum`, no constructor parameter properties, no namespaces.
+- The whole UI is served from the ESP32's LittleFS. Keep the bundle small and avoid heavy dependencies. Vite gzips everything, and the device serves the `.gz` files.
+- Type the API in `src/types.ts` to match the firmware's JSON exactly.
+
+## Known issues
+
+- `pages/vite.config.js` builds into `../data` with `emptyOutDir`, so it overwrites the device UI. It should build into `../docs`.
+- The provisioning page waits for an IP-address notification that the firmware never sends, because the device restarts right after saving credentials.
+- `frontend/src/app.tsx` and `state.ts` are still the template's LED/temperature demo.
+
+## Roadmap
+
+1. ~~**Motor foundation:**~~ *(done)* add a `FeederService` with a command queue, the state machine, anti-jam pulses, safety limits, servo detach when idle, and a calibrated stop point. Remove `GET /api/feeder/test`.
+2. ~~**Calibration:**~~ *(done)* run the auger for a fixed time, have the user weigh the output, and store the grams-per-second result. Portions are given in grams and converted to run time.
+3. **Clock and schedule:** add NTP and a time zone setting. Support creating, listing, updating and deleting schedule slots (time, grams, enabled, last-run date), with skip-and-log for missed meals.
+4. **Events and history:** add WebSocket events, a RAM ring-buffer history, `GET /api/history`, and `GET /api/feeder` for status.
+5. **Web UI:** replace the demo with a dashboard: a feed-now button for meals and snacks, a schedule editor, a calibration wizard, history, and device status.
+6. **Provisioning polish:** fix the two provisioning known issues, and add a factory reset (hold a button at boot) that clears the `network` namespace.
+7. **Sensors (later):** add an auger turn counter for repeatable portions and jam detection, a bowl load cell, and a reservoir level warning.
