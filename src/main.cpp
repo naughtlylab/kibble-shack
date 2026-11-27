@@ -5,7 +5,9 @@
 #include "BluetoothProvisioningService.h"
 #include "ConfigurationManager.h"
 #include "NetworkConfigurationManager.h"
-#include "ContinuousServoController.h"
+#include "feeder/FeederService.h"
+#include "hardware/ContinuousServoController.h"
+#include "hardware/Pins.h"
 
 #include "pageHandlers/ControlPageHandler.h"
 #include "pageHandlers/FeederPageHandler.h"
@@ -15,19 +17,23 @@
 ConfigurationManager config("network");
 BluetoothProvisioningService *bleService = nullptr;
 NetworkConfigurationManager *netConfig = nullptr;
-ContinuousServoController servoController(13);
+ContinuousServoController servoController(Pins::kServo);
+FeederService feeder(servoController);
 ApiHost apiHost(80);
 
 WebSocketPageHandler webSocketHandler;
 StatusPageHandler statusHandler;
 ControlPageHandler controlHandler(&webSocketHandler);
-FeederPageHandler feederHandler(&servoController, &webSocketHandler);
+FeederPageHandler feederHandler(&feeder);
 
 volatile bool deviceProvisioned = false;
 
 void setup()
 {
     Serial.begin(115200);
+
+    // Motor off before anything else, so a reset mid-dispense never leaves it running.
+    feeder.begin();
 
     if (!LittleFS.begin(true))
     {
@@ -53,7 +59,7 @@ void setup()
             apiHost.addHandler(&controlHandler);
             apiHost.begin();
         }
-        servoController.begin();
+        feeder.onEvent([](const String &json) { webSocketHandler.broadcast(json); });
     }
     else
     {
@@ -74,19 +80,26 @@ void loop()
     {
         netConfig->loop();
         apiHost.handle();
-        servoController.update();
     }
     else
     {
-        Serial.println("Network no initialized, waiting for BLE provisioning");
+        static bool loggedWaiting = false;
+        if (!loggedWaiting)
+        {
+            Serial.println("[SYSTEM] Network not initialized, waiting for BLE provisioning");
+            loggedWaiting = true;
+        }
     }
+
+    feeder.loop();
 
     if (deviceProvisioned)
     {
         delay(500);
         ESP.restart();
     }
-    delay(100);
+    // Short tick so feed pulses stay accurate; never block longer here.
+    delay(10);
 
     // if (false) {
     //     webSocketHandler.broadcast("{\"event\":\"sound_detected\"}");
