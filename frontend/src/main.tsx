@@ -1,5 +1,8 @@
-import { render } from 'preact'
-import './index.css'
-import { App } from './app.tsx'
+import { render } from 'preact';
 
-render(<App />, document.getElementById('app')!)
+import { App } from './app.tsx';
+import './index.css';
+import { startSync } from './state.ts';
+
+startSync();
+render(<App />, document.getElementById('app')!);

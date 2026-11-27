@@ -24,6 +24,7 @@ pio run -t upload            # flash firmware (/dev/ttyUSB0)
 pio run -t uploadfs          # flash data/ to LittleFS
 pio device monitor           # serial log, 115200 baud, exception decoder on
 cd frontend && npm run build # tsc -b + vite build -> ../data
+cd frontend && npm run dev   # UI dev server; proxies /api and /ws to DEVICE_URL (default http://kibbleshack.local)
 cd pages && npm run build    # vite build -> provisioning page
 ```
 
@@ -94,16 +95,19 @@ WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGra
 
 ## Frontend rules
 
-- Preact function components, with state in `@preact/signals` (`src/state.ts`) and API calls in `src/api/`. Use the `useQuery`/`useMutation` helpers.
+- **Layout:** `src/api/` (`request.ts` fetch wrapper, `feeder.ts` one function per endpoint), `src/state.ts` (shared signals and syncing), `src/views/` (one per tab; Setup cards in `views/setup/`), `src/components/` (small shared UI pieces), `src/lib/` (formatting, time-zone presets, `useAction`).
+- **State:** device data lives in global signals in `state.ts` (`status`, `schedule`, `history`, `clock`). Views read them; they don't fetch on their own. `startSync()` polls status (every 400 ms while the motor runs, otherwise 5 s, paused when the tab is hidden) and listens on `/ws`, refreshing whatever an event affects. After a mutation, call the matching `refresh*()`.
+- **Actions:** wrap button handlers in `useAction` (busy flag, no double submits, failures shown as toasts). Firmware reason codes (`too_soon`, ...) are shown via `describeReason()` in `lib/format.ts`; add new codes there.
+- **Tabs** follow the URL hash (`#schedule`, `#history`, `#setup`).
+- Preact function components and Tailwind utility classes, dark zinc palette with amber accents, mobile-first (`max-w-md`).
 - `tsconfig` has `erasableSyntaxOnly` enabled: no `enum`, no constructor parameter properties, no namespaces.
-- The whole UI is served from the ESP32's LittleFS. Keep the bundle small and avoid heavy dependencies. Vite gzips everything, and the device serves the `.gz` files.
+- The whole UI is served from the ESP32's LittleFS. Keep the bundle small (about 23 KB gzipped now) and avoid heavy dependencies: icons are inline SVG paths in `components/Icon.tsx`. Vite gzips everything, and the device serves the `.gz` files. `ApiHost` caches `/assets/*` forever (hashed names) and serves `index.html` with `no-cache`, so a newly flashed UI shows up straight away.
 - Type the API in `src/types.ts` to match the firmware's JSON exactly.
 
 ## Known issues
 
 - `pages/vite.config.js` builds into `../data` with `emptyOutDir`, so it overwrites the device UI. It should build into `../docs`.
 - The provisioning page waits for an IP-address notification that the firmware never sends, because the device restarts right after saving credentials.
-- `frontend/src/app.tsx` and `state.ts` are still the template's LED/temperature demo.
 
 ## Roadmap
 
@@ -111,6 +115,6 @@ WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGra
 2. ~~**Calibration:**~~ *(done)* run the auger for a fixed time, have the user weigh the output, and store the grams-per-second result. Portions are given in grams and converted to run time.
 3. ~~**Clock and schedule:**~~ *(done)* add NTP and a time zone setting. Support creating, listing, updating and deleting schedule slots (time, grams, enabled, last-run date), with skip-and-log for missed meals.
 4. ~~**Events and history:**~~ *(done)* typed events to WebSocket and a RAM ring-buffer history, `GET /api/history`, and a dashboard-ready `GET /api/feeder/status`.
-5. **Web UI:** replace the demo with a dashboard: a feed-now button for meals and snacks, a schedule editor, a calibration wizard, history, and device status.
+5. ~~**Web UI:**~~ *(done)* replace the demo with a dashboard: a feed-now button for meals and snacks, a schedule editor, a calibration wizard, history, and device status.
 6. **Provisioning polish:** fix the two provisioning known issues, and add a factory reset (hold a button at boot) that clears the `network` namespace.
 7. **Sensors (later):** add an auger turn counter for repeatable portions and jam detection, a bowl load cell, and a reservoir level warning.

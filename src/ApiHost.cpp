@@ -20,9 +20,15 @@ void ApiHost::addHandler(BasePageHandler* handler) {
 }
 
 void ApiHost::begin() {
+    // Vite gives assets content-hashed names, so they can be cached forever.
+    // Everything else (index.html) must be revalidated, or a newly flashed UI
+    // wouldn't show up until the cache expired. Gzipped .gz files are served
+    // automatically when present.
+    _server.serveStatic("/assets/", LittleFS, "/assets/")
+      .setCacheControl("public, max-age=31536000, immutable");
     _server.serveStatic("/", LittleFS, "/")
       .setDefaultFile("index.html")
-      .setCacheControl("max-age=86400");
+      .setCacheControl("no-cache");
 
     setupDefaultRoutes();
     _server.begin();

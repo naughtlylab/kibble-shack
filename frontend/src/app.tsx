@@ -1,38 +1,71 @@
-import { type JSX } from 'preact';
-import { ledState, sensorData, toggleLed } from './state.ts';
-import { Badge } from './components/Badge.tsx';
+import { Icon, Toasts, type IconName } from './components/index.ts';
+import { live, online, tab, type Tab } from './state.ts';
+import { HistoryView } from './views/HistoryView.tsx';
+import { HomeView } from './views/HomeView.tsx';
+import { ScheduleView } from './views/ScheduleView.tsx';
+import { SetupView } from './views/SetupView.tsx';
 
-export function App(): JSX.Element {
+const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: 'home', label: 'Home', icon: 'home' },
+  { id: 'schedule', label: 'Schedule', icon: 'clock' },
+  { id: 'history', label: 'History', icon: 'list' },
+  { id: 'setup', label: 'Setup', icon: 'settings' },
+];
+
+export function App() {
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col p-2 md:p-0">
-      <div className="bg-zinc-900 rounded-2xl p-6 shadow-xl border border-zinc-700">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+      <Toasts />
+      <div className="mx-auto max-w-md px-4 pt-5 pb-28">
+        <header className="mb-5 flex items-center justify-between">
+          <h1 className="text-xl font-bold tracking-tight">
+            Kibble <span className="text-amber-400">Shack</span>
+          </h1>
+          <ConnectionBadge />
+        </header>
 
-        {/* Header */}
-        <div className="flex justify-between items-center mb-6 gap-2">
-          <h1 className="text-xl font-bold tracking-wide">ESP32 Dashboard</h1>
-          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 font-medium border border-emerald-500/20">
-            {sensorData.value.status}
-          </span>
-        </div>
-
-        {/* Telemetry Display */}
-        <div className="grid grid-cols-2 gap-3 mb-6">
-          <Badge title="Temperature" value={sensorData.value.temperature.toString()} />
-          <Badge title="Humidity" value={sensorData.value.humidity.toString()} />
-        </div>
-
-        {/* Action Button */}
-        <button
-          onClick={toggleLed}
-          className={`w-full py-3 px-4 rounded-xl font-semibold transition-all duration-200 shadow-md ${ledState.value
-              ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
-              : 'bg-emerald-600 hover:bg-zinc-600 text-zinc-200'
-            }`}
-        >
-          LED status: <span className="uppercase">{ledState.value ? 'ON' : 'OFF'}</span>
-        </button>
-
+        <main>
+          {tab.value === 'home' && <HomeView />}
+          {tab.value === 'schedule' && <ScheduleView />}
+          {tab.value === 'history' && <HistoryView />}
+          {tab.value === 'setup' && <SetupView />}
+        </main>
       </div>
+      <TabBar />
     </div>
+  );
+}
+
+function ConnectionBadge() {
+  const [text, style] = !online.value
+    ? ['Offline', 'bg-red-500/10 text-red-400 border-red-500/20']
+    : live.value
+      ? ['Live', 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20']
+      : ['Connecting', 'bg-zinc-500/10 text-zinc-400 border-zinc-500/20'];
+  return <span className={`rounded-full border px-2.5 py-1 text-xs font-medium ${style}`}>{text}</span>;
+}
+
+function TabBar() {
+  return (
+    <nav className="fixed inset-x-0 bottom-0 border-t border-zinc-800 bg-zinc-950/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
+      <div className="mx-auto grid max-w-md grid-cols-4">
+        {TABS.map((t) => {
+          const active = tab.value === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => (tab.value = t.id)}
+              aria-current={active ? 'page' : undefined}
+              className={`flex flex-col items-center gap-1 py-2.5 text-xs font-medium ${
+                active ? 'text-amber-400' : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <Icon name={t.icon} />
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }
