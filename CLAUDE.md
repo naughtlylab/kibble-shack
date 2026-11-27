@@ -8,7 +8,8 @@ Automated cat feeder. A 3D-printed chassis holds a kibble reservoir that feeds a
 |---|---|
 | `src/` | ESP32 firmware (PlatformIO, Arduino framework, C++17) |
 | `src/hardware/` | Hardware setup: pin assignments (`Pins.h`) and low-level device drivers (`ContinuousServoController`). No feeding rules here |
-| `src/feeder/` | Feeder logic: `FeederService` (queue, state machine, safety limits, settings). Talks to hardware only through the drivers in `src/hardware/` |
+| `src/feeder/` | Feeder logic: `FeederService` (queue, state machine, safety limits, settings) and `FeedScheduler` (daily meal slots). Talks to hardware only through the drivers in `src/hardware/` |
+| `src/clock/` | `ClockService`: NTP wall-clock time and the stored time zone |
 | `src/pageHandlers/` | One class per HTTP/WebSocket route group, each derived from `BasePageHandler` |
 | `frontend/` | Device web UI: Preact, `@preact/signals`, Tailwind v4, TypeScript. Builds gzipped files into `data/` |
 | `data/` | LittleFS image served by the ESP32. **Build output, do not edit by hand** |
@@ -46,14 +47,14 @@ After changing firmware, `pio run` must succeed. After changing the frontend, `n
 - **Safety limits, enforced in firmware, not the UI:**
   - a hard cap on any single continuous run (reject or truncate anything longer)
   - no grams-based feed until calibrated (`not_calibrated`)
-  - a daily maximum of grams or seconds dispensed, which manual feeds also count against. This is a rolling 24 h window kept in RAM (hourly buckets), so it resets on reboot until the clock work in step 3
+  - a daily maximum of grams or seconds dispensed, which manual feeds also count against. This is a rolling 24 h window in hourly buckets. Usage while the clock is synced is saved to NVS (`feeder/usage24h`, one write per feed), so it survives reboots. Saved usage counts in full until the clock syncs again, because its age is unknown. Usage before the first sync is RAM-only
   - a minimum interval between feeds
   - the one exception: calibration runs go into a cup, not the bowl, so they skip the daily limit and minimum interval but still obey `maxRunMs`
   - the servo is stopped and detached at boot, before Wi-Fi or BLE start
   - a safety net that stops the motor after `kHardMaxActiveMs` of continuous activity, whatever the settings
-- **Missed meals are skipped, never caught up.** If a scheduled time passes while the device is off, rebooting, or has no valid clock, the meal is skipped and recorded in the history as *missed*. Each schedule slot remembers the date it last ran (in NVS), so a reboot can never feed the same slot twice.
-- **Time:** NTP via `configTzTime()`, with the time zone string stored in NVS. There is no RTC, so the scheduler does nothing until the clock is valid.
-- **Persistence:** NVS through `ConfigurationManager`. Use one namespace per concern: `network` (ssid, password, hostname), `feeder` (calibration, stop point, limits), `schedule`. NVS keys are at most 15 characters. Keep frequently changing data (feed history) in a RAM ring buffer. Write to flash only on config changes, not on every feed, to limit flash wear.
+- **Missed meals are skipped, never caught up.** A slot fires once per local day, up to `kLateToleranceMinutes` (2) after its time, so a busy motor or a reboot in that minute doesn't lose it. Past that, or if the device was off, rebooting or had no synced clock, the meal is skipped and reported as `feed_missed` (`reason: "late"`). A slot that a limit refuses (`too_soon`, `daily_limit`, `not_calibrated`, ...) is also skipped with that reason, not retried. Each slot saves the date it last ran or was skipped (`lastRunDate`, in NVS), so a reboot can never feed it twice in a day. A slot created, moved or enabled after its time today starts tomorrow.
+- **Time:** `ClockService` runs NTP via `configTzTime()` (pool.ntp.org, time.google.com) with a POSIX TZ string stored in NVS (default `UTC0`). There is no RTC, so after every boot the clock is unknown until the first sync: anything date-based must check `isValid()`, and the scheduler does nothing until then. Read the wall clock outside `portENTER_CRITICAL` sections, because it may block.
+- **Persistence:** NVS through `ConfigurationManager`. Use one namespace per concern: `network` (ssid, password, hostname), `feeder` (settings, `usage24h` blob), `schedule` (`slots` blob, versioned), `clock` (`tz`). Fixed-layout structs are stored as blobs with `getBytes`/`putBytes`; bump the version when a layout changes. NVS keys are at most 15 characters. Keep frequently changing data (feed history) in a RAM ring buffer. Write to flash only on config changes and at most once per feed, never per tick, to limit flash wear. Do NVS writes from the loop task: handlers set a dirty flag.
 - **API shape:** REST JSON under `/api/*`, and push events over WebSocket `/ws` as `{"event": "...", ...}` (`feed_started`, `feed_done`, `feed_missed`, `fault`). `GET` requests must not move the motor. Build JSON with ArduinoJson rather than string concatenation.
 - **Provisioning:** if NVS has no network credentials, the device advertises over BLE as `Kibble Shack`. It receives `ssid;;;password;;;hostname`, saves them in the `network` namespace and restarts. Web Bluetooth needs HTTPS, which is why the provisioning page lives on GitHub Pages rather than on the device.
 
@@ -71,11 +72,22 @@ After changing firmware, `pio run` must succeed. After changing the frontend, `n
 | `POST /api/feeder/calibration/run` | `{}` or `{"durationMs": ≥3000}` (default 10000) | dispenses for that time with the normal pulse pattern, into a cup |
 | `POST /api/feeder/calibration/result` | `{"grams": weight}` | sets `gramsPerSecond` = grams ÷ forward time of the last run; `409` if there's no completed run |
 
-JSON endpoints need `Content-Type: application/json` and a body (send `{}` if there are no fields), or the web server replies `400`.
+JSON endpoints need `Content-Type: application/json` and a body (send `{}` if there are no fields), or the web server replies `400`. Handlers share `src/pageHandlers/JsonHelpers.h`.
+
+### Schedule and clock
+
+| Endpoint | Body | Result |
+|---|---|---|
+| `GET /api/schedule` | | `{"clockSynced", "slots": [{"id", "time": "HH:MM", "grams", "enabled", "lastRunDate": "YYYY-MM-DD" \| null}]}`, sorted by time |
+| `POST /api/schedule` | `{"time": "HH:MM", "grams": 1-500, "enabled"?: true}` | `201` slot; `409` if full (8 slots) or the time is taken |
+| `PUT /api/schedule` | `{"id", "time"?, "grams"?, "enabled"?}` | `200` slot, `404` unknown id |
+| `DELETE /api/schedule?id=N` | | `200`, `404` unknown id |
+| `GET /api/clock` | | `{"synced", "epoch", "localTime", "timeZone"}` |
+| `POST /api/clock` | `{"timeZone": "CET-1CEST,M3.5.0,M10.5.0/3"}` | `202`, applied and saved on the next loop tick |
 
 Settings (NVS namespace `feeder`): `stopPulseUs`, `feedSpeed` (sign = dispensing direction), `pulseForwardMs`, `pulseReverseMs`, `gramsPerSecond` (0 = not calibrated; can also be set directly), `mealGrams`, `snackGrams`, `maxRunMs`, `dailyMaxMs`, `minIntervalMs`. Ranges are checked in `FeederService::validate()`.
 
-WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGrams` once calibrated, `stoppedEarly`), `feed_rejected` (with `reason`), `settings_updated`.
+WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGrams` once calibrated, `stoppedEarly`), `feed_rejected` (with `reason`), `feed_missed` (with `slotId`, `time`, `grams`, `reason`), `settings_updated`.
 
 ## Frontend rules
 
@@ -94,7 +106,7 @@ WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGra
 
 1. ~~**Motor foundation:**~~ *(done)* add a `FeederService` with a command queue, the state machine, anti-jam pulses, safety limits, servo detach when idle, and a calibrated stop point. Remove `GET /api/feeder/test`.
 2. ~~**Calibration:**~~ *(done)* run the auger for a fixed time, have the user weigh the output, and store the grams-per-second result. Portions are given in grams and converted to run time.
-3. **Clock and schedule:** add NTP and a time zone setting. Support creating, listing, updating and deleting schedule slots (time, grams, enabled, last-run date), with skip-and-log for missed meals.
+3. ~~**Clock and schedule:**~~ *(done)* add NTP and a time zone setting. Support creating, listing, updating and deleting schedule slots (time, grams, enabled, last-run date), with skip-and-log for missed meals.
 4. **Events and history:** add WebSocket events, a RAM ring-buffer history, `GET /api/history`, and `GET /api/feeder` for status.
 5. **Web UI:** replace the demo with a dashboard: a feed-now button for meals and snacks, a schedule editor, a calibration wizard, history, and device status.
 6. **Provisioning polish:** fix the two provisioning known issues, and add a factory reset (hold a button at boot) that clears the `network` namespace.

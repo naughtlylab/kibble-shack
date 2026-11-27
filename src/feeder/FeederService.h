@@ -5,6 +5,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
+#include "../clock/ClockService.h"
 #include "../hardware/ContinuousServoController.h"
 
 enum class FeedSource : uint8_t { Manual, Schedule, Jog, Calibration };
@@ -72,9 +73,9 @@ public:
 
     using EventSink = std::function<void(const String &json)>;
 
-    explicit FeederService(ContinuousServoController &servo);
+    FeederService(ContinuousServoController &servo, ClockService &clock);
 
-    // Stops the servo and loads settings. Call first thing in setup().
+    // Stops the servo and loads settings and daily usage. Call first thing in setup().
     void begin();
     void loop();
 
@@ -116,6 +117,7 @@ private:
     };
 
     ContinuousServoController &_servo;
+    ClockService &_clock;
     QueueHandle_t _queue = nullptr;
     portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
     EventSink _eventSink;
@@ -132,13 +134,29 @@ private:
     uint64_t _feedStartMs = 0;
     uint64_t _lastTickMs = 0;
 
-    // Rolling 24 h usage in hourly buckets, keyed by hours since boot.
-    uint32_t _bucketMs[24] = {};
-    int64_t _bucketHour[24];
+    // Rolling 24 h usage in hourly buckets. Usage while the clock is synced goes
+    // into wall-clock buckets, which are saved to NVS so the limit survives a
+    // reboot. Usage before the first sync goes into uptime buckets (RAM only).
+    struct UsageBucket {
+        int32_t hour; // hours since epoch/boot, -1 = empty
+        uint32_t ms;
+    };
+    UsageBucket _uptimeBuckets[24];
+    UsageBucket _clockBuckets[24];
+    bool _usageDirty = false;
 
-    FeedResult checkLimitsLocked(uint32_t durationMs, FeedSource source, uint64_t now) const;
-    uint32_t usageLast24hLocked(uint64_t now) const;
-    void addUsageLocked(uint32_t ms, uint64_t now);
+    // A moment on both clocks. Take it outside critical sections: reading the
+    // wall clock may block.
+    struct Now {
+        uint64_t uptimeMs;
+        int32_t uptimeHour;
+        int32_t clockHour; // -1 if the clock isn't synced
+    };
+    Now capture() const;
+
+    FeedResult checkLimitsLocked(uint32_t durationMs, FeedSource source, const Now &now) const;
+    uint32_t usageLast24hLocked(const Now &now) const;
+    void addUsageLocked(uint32_t ms, const Now &now);
 
     FeedResult enqueueMotion(const Command &cmd);
     void handleCommand(const Command &cmd);
@@ -148,6 +166,8 @@ private:
 
     void loadSettings();
     void saveSettings(const FeederSettings &settings);
+    void loadUsage();
+    void saveUsage();
 
     void emit(const String &json);
 };

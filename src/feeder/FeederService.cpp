@@ -49,9 +49,11 @@ const char *toString(FeedResult result) {
     return "unknown";
 }
 
-FeederService::FeederService(ContinuousServoController &servo) : _servo(servo) {
-    for (auto &hour : _bucketHour) {
-        hour = -1;
+FeederService::FeederService(ContinuousServoController &servo, ClockService &clock)
+    : _servo(servo), _clock(clock) {
+    for (size_t i = 0; i < kDayHours; ++i) {
+        _uptimeBuckets[i] = {-1, 0};
+        _clockBuckets[i] = {-1, 0};
     }
 }
 
@@ -66,6 +68,7 @@ void FeederService::begin() {
 
     _queue = xQueueCreate(8, sizeof(Command));
     loadSettings();
+    loadUsage();
     _servo.setStopPulse(_settings.stopPulseUs);
 
     if (_settings.calibrated()) {
@@ -155,13 +158,14 @@ const char *FeederService::requestCalibration(float grams) {
 }
 
 FeedResult FeederService::enqueueMotion(const Command &cmd) {
+    const Now now = capture();
     FeedResult result;
 
     portENTER_CRITICAL(&_mux);
     if (_status.state != FeederState::Idle || _motionQueued) {
         result = FeedResult::Busy;
     } else {
-        result = checkLimitsLocked(cmd.durationMs, cmd.source, nowMs());
+        result = checkLimitsLocked(cmd.durationMs, cmd.source, now);
         if (result == FeedResult::Accepted) {
             // Only one motion may be queued, so the next stop cancels exactly this one.
             _motionQueued = true;
@@ -210,7 +214,7 @@ FeederSettings FeederService::settings() {
 }
 
 FeederStatus FeederService::status() {
-    const uint64_t now = nowMs();
+    const Now now = capture();
     portENTER_CRITICAL(&_mux);
     FeederStatus copy = _status;
     copy.last24hMs = usageLast24hLocked(now);
@@ -239,7 +243,7 @@ const char *FeederService::validate(const FeederSettings &s) {
     return nullptr;
 }
 
-FeedResult FeederService::checkLimitsLocked(uint32_t durationMs, FeedSource source, uint64_t now) const {
+FeedResult FeederService::checkLimitsLocked(uint32_t durationMs, FeedSource source, const Now &now) const {
     if (durationMs == 0) {
         return FeedResult::InvalidRequest;
     }
@@ -254,7 +258,7 @@ FeedResult FeederService::checkLimitsLocked(uint32_t durationMs, FeedSource sour
     } else {
         if (durationMs > _settings.maxRunMs) return FeedResult::ExceedsMaxRun;
         if (_status.lastFeedEndedMs >= 0 &&
-            now - static_cast<uint64_t>(_status.lastFeedEndedMs) < _settings.minIntervalMs) {
+            now.uptimeMs - static_cast<uint64_t>(_status.lastFeedEndedMs) < _settings.minIntervalMs) {
             return FeedResult::TooSoon;
         }
     }
@@ -264,25 +268,45 @@ FeedResult FeederService::checkLimitsLocked(uint32_t durationMs, FeedSource sour
     return FeedResult::Accepted;
 }
 
-uint32_t FeederService::usageLast24hLocked(uint64_t now) const {
-    const int64_t hour = static_cast<int64_t>(now / kHourMs);
+FeederService::Now FeederService::capture() const {
+    Now now;
+    now.uptimeMs = nowMs();
+    now.uptimeHour = static_cast<int32_t>(now.uptimeMs / kHourMs);
+    const time_t epoch = _clock.now();
+    now.clockHour = epoch < 0 ? -1 : static_cast<int32_t>(epoch / 3600);
+    return now;
+}
+
+uint32_t FeederService::usageLast24hLocked(const Now &now) const {
     uint32_t total = 0;
     for (size_t i = 0; i < kDayHours; ++i) {
-        if (_bucketHour[i] >= 0 && hour - _bucketHour[i] < static_cast<int64_t>(kDayHours)) {
-            total += _bucketMs[i];
+        const UsageBucket &up = _uptimeBuckets[i];
+        if (up.hour >= 0 && now.uptimeHour - up.hour < static_cast<int32_t>(kDayHours)) {
+            total += up.ms;
+        }
+        const UsageBucket &wall = _clockBuckets[i];
+        if (wall.hour < 0) continue;
+        // Until the clock syncs we can't tell how old saved usage is, so count all
+        // of it. Buckets "in the future" (clock moved back) also count.
+        if (now.clockHour < 0 || now.clockHour - wall.hour < static_cast<int32_t>(kDayHours)) {
+            total += wall.ms;
         }
     }
     return total;
 }
 
-void FeederService::addUsageLocked(uint32_t ms, uint64_t now) {
-    const int64_t hour = static_cast<int64_t>(now / kHourMs);
-    const size_t idx = static_cast<size_t>(hour % kDayHours);
-    if (_bucketHour[idx] != hour) {
-        _bucketHour[idx] = hour;
-        _bucketMs[idx] = 0;
+void FeederService::addUsageLocked(uint32_t ms, const Now &now) {
+    const bool synced = now.clockHour >= 0;
+    UsageBucket *buckets = synced ? _clockBuckets : _uptimeBuckets;
+    const int32_t hour = synced ? now.clockHour : now.uptimeHour;
+    UsageBucket &bucket = buckets[static_cast<size_t>(hour) % kDayHours];
+    if (bucket.hour != hour) {
+        bucket = {hour, 0};
     }
-    _bucketMs[idx] += ms;
+    bucket.ms += ms;
+    if (synced) {
+        _usageDirty = true;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -305,7 +329,8 @@ void FeederService::loop() {
         return;
     }
 
-    const uint64_t now = nowMs();
+    const Now nowPoint = capture();
+    const uint64_t now = nowPoint.uptimeMs;
     const uint32_t delta = static_cast<uint32_t>(now - _lastTickMs);
     _lastTickMs = now;
 
@@ -320,7 +345,7 @@ void FeederService::loop() {
         portENTER_CRITICAL(&_mux);
         _status.dispensedMs = min(_status.dispensedMs + delta, _status.targetMs);
         if (_countsTowardDaily) {
-            addUsageLocked(delta, now);
+            addUsageLocked(delta, nowPoint);
         }
         done = _status.dispensedMs >= _status.targetMs;
         portEXIT_CRITICAL(&_mux);
@@ -370,12 +395,13 @@ void FeederService::handleCommand(const Command &cmd) {
     case CommandType::Dispense:
     case CommandType::Jog: {
         FeedResult result;
+        const Now now = capture();
         portENTER_CRITICAL(&_mux);
         _motionQueued = false;
         // Limits may have changed since the request was accepted; re-check.
         result = _status.state != FeederState::Idle
                      ? FeedResult::Busy
-                     : checkLimitsLocked(cmd.durationMs, cmd.source, nowMs());
+                     : checkLimitsLocked(cmd.durationMs, cmd.source, now);
         portEXIT_CRITICAL(&_mux);
 
         if (result == FeedResult::Accepted) {
@@ -448,7 +474,13 @@ void FeederService::finish(bool stoppedEarly) {
     }
     const FeederStatus snapshot = _status;
     const FeederSettings s = _settings;
+    const bool usageDirty = _usageDirty;
     portEXIT_CRITICAL(&_mux);
+
+    // One NVS write per feed keeps flash wear negligible.
+    if (usageDirty) {
+        saveUsage();
+    }
 
     Serial.printf("[Feeder] %s %s: %u/%u ms\n", stoppedEarly ? "Stopped" : "Done",
                   toString(snapshot.source), snapshot.dispensedMs, snapshot.targetMs);
@@ -521,5 +553,33 @@ void FeederService::saveSettings(const FeederSettings &s) {
     cfg.put("maxRunMs", static_cast<int>(s.maxRunMs));
     cfg.put("dailyMaxMs", static_cast<int>(s.dailyMaxMs));
     cfg.put("minIntvMs", static_cast<int>(s.minIntervalMs));
+    cfg.end();
+}
+
+// Saved as a fixed-size blob: 24 x {int32 hour, uint32 ms}.
+void FeederService::loadUsage() {
+    UsageBucket buckets[kDayHours];
+    ConfigurationManager cfg("feeder");
+    cfg.begin(true);
+    const size_t read = cfg.getBytes("usage24h", buckets, sizeof(buckets));
+    cfg.end();
+    if (read != sizeof(buckets)) {
+        return;
+    }
+    portENTER_CRITICAL(&_mux);
+    memcpy(_clockBuckets, buckets, sizeof(buckets));
+    portEXIT_CRITICAL(&_mux);
+}
+
+void FeederService::saveUsage() {
+    UsageBucket buckets[kDayHours];
+    portENTER_CRITICAL(&_mux);
+    memcpy(buckets, _clockBuckets, sizeof(buckets));
+    _usageDirty = false;
+    portEXIT_CRITICAL(&_mux);
+
+    ConfigurationManager cfg("feeder");
+    cfg.begin(false);
+    cfg.putBytes("usage24h", buckets, sizeof(buckets));
     cfg.end();
 }

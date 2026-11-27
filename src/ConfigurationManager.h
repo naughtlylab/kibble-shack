@@ -81,4 +81,16 @@ public:
     void put(const std::string& key, const char* value) {
         preferences.putString(key.c_str(), value);
     }
+
+    // --- BLOBS ---
+    // Raw bytes, e.g. a fixed-layout struct. Returns the number of bytes read
+    // (0 if the key is missing or its stored size differs from maxLength).
+    size_t getBytes(const std::string& key, void* buffer, size_t maxLength) {
+        if (!preferences.isKey(key.c_str()) || preferences.getBytesLength(key.c_str()) != maxLength) return 0;
+        return preferences.getBytes(key.c_str(), buffer, maxLength);
+    }
+
+    void putBytes(const std::string& key, const void* buffer, size_t length) {
+        preferences.putBytes(key.c_str(), buffer, length);
+    }
 };

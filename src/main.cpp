@@ -5,12 +5,16 @@
 #include "BluetoothProvisioningService.h"
 #include "ConfigurationManager.h"
 #include "NetworkConfigurationManager.h"
+#include "clock/ClockService.h"
+#include "feeder/FeedScheduler.h"
 #include "feeder/FeederService.h"
 #include "hardware/ContinuousServoController.h"
 #include "hardware/Pins.h"
 
+#include "pageHandlers/ClockPageHandler.h"
 #include "pageHandlers/ControlPageHandler.h"
 #include "pageHandlers/FeederPageHandler.h"
+#include "pageHandlers/SchedulePageHandler.h"
 #include "pageHandlers/StatusPageHandler.h"
 #include "pageHandlers/WebSocketPageHandler.h"
 
@@ -18,13 +22,17 @@ ConfigurationManager config("network");
 BluetoothProvisioningService *bleService = nullptr;
 NetworkConfigurationManager *netConfig = nullptr;
 ContinuousServoController servoController(Pins::kServo);
-FeederService feeder(servoController);
+ClockService deviceClock;
+FeederService feeder(servoController, deviceClock);
+FeedScheduler scheduler(feeder, deviceClock);
 ApiHost apiHost(80);
 
 WebSocketPageHandler webSocketHandler;
 StatusPageHandler statusHandler;
 ControlPageHandler controlHandler(&webSocketHandler);
 FeederPageHandler feederHandler(&feeder);
+ClockPageHandler clockHandler(&deviceClock);
+SchedulePageHandler scheduleHandler(&scheduler, &deviceClock);
 
 volatile bool deviceProvisioned = false;
 
@@ -34,6 +42,8 @@ void setup()
 
     // Motor off before anything else, so a reset mid-dispense never leaves it running.
     feeder.begin();
+    deviceClock.begin();
+    scheduler.begin();
 
     if (!LittleFS.begin(true))
     {
@@ -53,13 +63,17 @@ void setup()
 
         if (netConfig->begin())
         {
+            deviceClock.startSync();
             apiHost.addHandler(&webSocketHandler);
             apiHost.addHandler(&statusHandler);
             apiHost.addHandler(&feederHandler);
+            apiHost.addHandler(&scheduleHandler);
+            apiHost.addHandler(&clockHandler);
             apiHost.addHandler(&controlHandler);
             apiHost.begin();
         }
         feeder.onEvent([](const String &json) { webSocketHandler.broadcast(json); });
+        scheduler.onEvent([](const String &json) { webSocketHandler.broadcast(json); });
     }
     else
     {
@@ -91,6 +105,8 @@ void loop()
         }
     }
 
+    deviceClock.loop();
+    scheduler.loop();
     feeder.loop();
 
     if (deviceProvisioned)
