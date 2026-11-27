@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [viteSingleFile()],
   build: {
     target: 'esnext',
-    outDir: '../docs',
+    outDir: '../data',
     emptyOutDir: true,
   },
 });
