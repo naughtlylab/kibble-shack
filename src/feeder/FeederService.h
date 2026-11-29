@@ -98,6 +98,9 @@ public:
     // Returns nullptr on success, otherwise the reason it was refused.
     const char *requestCalibration(float grams);
     void requestStop();
+    // Clears the rolling 24 h usage (lifting the daily limit until it fills again).
+    // Refused with Busy while a feed runs or is queued.
+    FeedResult requestUsageReset();
     // Returns nullptr on success, otherwise a description of the invalid field.
     const char *requestSettingsUpdate(const FeederSettings &settings);
 
@@ -110,7 +113,7 @@ public:
     static const char *validate(const FeederSettings &settings);
 
 private:
-    enum class CommandType : uint8_t { Dispense, Jog, Stop, UpdateSettings };
+    enum class CommandType : uint8_t { Dispense, Jog, Stop, UpdateSettings, ResetUsage };
 
     struct Command {
         CommandType type;
@@ -167,6 +170,7 @@ private:
     void handleCommand(const Command &cmd);
     void startMotion(const Command &cmd);
     void finish(bool stoppedEarly);
+    void resetUsage();
     void setState(FeederState state);
 
     void loadSettings();

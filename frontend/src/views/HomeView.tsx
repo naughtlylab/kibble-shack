@@ -118,6 +118,20 @@ function FeedCard({ status: s }: { status: FeederStatus }) {
 }
 
 function TodayCard({ status: s }: { status: FeederStatus }) {
+  const [reset, resetting] = useAction(async () => {
+    await api.resetUsage();
+    await refreshStatus();
+  }, 'Last 24 hours reset');
+  const confirmReset = () => {
+    if (
+      window.confirm(
+        'Reset the last 24 hours? This clears the usage counted toward the daily limit, so more can be dispensed today. The reset is recorded in the history.',
+      )
+    ) {
+      reset();
+    }
+  };
+
   const used = s.last24hMs / s.settings.dailyMaxMs;
   const gps = s.calibration.gramsPerSecond;
   const usedLabel = gps > 0 ? formatGrams(s.last24hGrams) : formatSeconds(s.last24hMs);
@@ -125,7 +139,20 @@ function TodayCard({ status: s }: { status: FeederStatus }) {
   const lastMissed = history.value?.entries.find((e) => e.type === 'missed');
 
   return (
-    <Card title="Last 24 hours">
+    <Card
+      title="Last 24 hours"
+      actions={
+        <Button
+          variant="ghost"
+          className="px-2 py-1 text-xs"
+          busy={resetting.value}
+          disabled={isRunning.value || s.last24hMs === 0}
+          onClick={confirmReset}
+        >
+          Reset
+        </Button>
+      }
+    >
       <div className="mb-2 flex items-baseline justify-between">
         <span className="text-2xl font-bold text-zinc-100">{usedLabel}</span>
         <span className="text-sm text-zinc-500">limit {limitLabel}</span>

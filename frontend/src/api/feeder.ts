@@ -16,6 +16,7 @@ export const api = {
   snack: () => request.post<Accepted>('/api/feeder/snack'),
   dispense: (grams: number) => request.post<Accepted>('/api/feeder/dispense', { grams }),
   stop: () => request.post<Accepted>('/api/feeder/stop'),
+  resetUsage: () => request.post<Accepted>('/api/feeder/usage/reset'),
   jog: (speed: number, durationMs: number) =>
     request.post<Accepted>('/api/feeder/jog', { speed, durationMs }),
 

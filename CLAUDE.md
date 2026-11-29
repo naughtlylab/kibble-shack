@@ -51,6 +51,7 @@ After changing firmware, `pio run` must succeed. After changing the frontend, `n
   - no grams-based feed until calibrated (`not_calibrated`)
   - a daily maximum of grams or seconds dispensed, which manual feeds also count against. This is a rolling 24 h window in hourly buckets. Usage while the clock is synced is saved to NVS (`feeder/usage24h`, one write per feed), so it survives reboots. Saved usage counts in full until the clock syncs again, because its age is unknown. Usage before the first sync is RAM-only
   - a minimum interval between feeds
+  - the daily limit can be lifted deliberately with a usage reset; it's recorded in `FeedHistory` and emitted as `usage_reset`, and the UI asks for confirmation
   - the one exception: calibration runs go into a cup, not the bowl, so they skip the daily limit and minimum interval but still obey `maxRunMs`
   - the servo is stopped and detached at boot, before Wi-Fi or BLE start
   - a safety net that stops the motor after `kHardMaxActiveMs` of continuous activity, whatever the settings
@@ -69,6 +70,7 @@ After changing firmware, `pio run` must succeed. After changing the frontend, `n
 | `POST /api/feeder/snack` | | dispenses `snackGrams`, same results as meal |
 | `POST /api/feeder/dispense` | `{"grams": >0}` | same results as meal |
 | `POST /api/feeder/stop` | | `202`, stops at once and cancels a queued feed |
+| `POST /api/feeder/usage/reset` | | `202`, clears the rolling 24 h usage (both bucket sets and the `usage24h` blob); `409 busy` while a feed runs or is queued |
 | `POST /api/feeder/jog` | `{"speed": -100..100, "durationMs": ≤3000}` | for testing direction; `speed: 0` holds the stop pulse to calibrate it. Skips the minimum interval; forward jogs count toward the daily limit |
 | `POST /api/feeder/settings` | any subset of the settings fields | `202` with the merged settings, or `400` with the invalid field |
 | `POST /api/feeder/calibration/run` | `{}` or `{"durationMs": ≥3000}` (default 10000) | dispenses for that time with the normal pulse pattern, into a cup |
@@ -86,13 +88,13 @@ JSON endpoints need `Content-Type: application/json` and a body (send `{}` if th
 | `DELETE /api/schedule?id=N` | | `200`, `404` unknown id |
 | `GET /api/clock` | | `{"synced", "epoch", "localTime", "timeZone"}` |
 | `POST /api/clock` | `{"timeZone": "CET-1CEST,M3.5.0,M10.5.0/3"}` | `202`, applied and saved on the next loop tick |
-| `GET /api/history?limit=N` | | newest first: `{"capacity", "entries": [{"seq", "type": "fed"\|"rejected"\|"missed", "time" (local ISO or null), "uptimeMs", "source", "slotId"?, "slotTime"?, "targetMs", "dispensedMs", "grams"?, "stoppedEarly", "reason"?}]}` |
+| `GET /api/history?limit=N` | | newest first: `{"capacity", "entries": [{"seq", "type": "fed"\|"rejected"\|"missed"\|"usage_reset", "time" (local ISO or null), "uptimeMs", "source", "slotId"?, "slotTime"?, "targetMs", "dispensedMs", "grams"?, "stoppedEarly", "reason"?}]}` |
 
 Settings (NVS namespace `feeder`): `stopPulseUs`, `feedSpeed` (sign = dispensing direction), `pulseForwardMs`, `pulseReverseMs`, `gramsPerSecond` (0 = not calibrated; can also be set directly), `mealGrams`, `snackGrams`, `maxRunMs`, `dailyMaxMs`, `minIntervalMs`. Ranges are checked in `FeederService::validate()`.
 
-WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGrams` once calibrated, `stoppedEarly`), `feed_rejected` (with `reason`), `feed_missed` (with `time`, `grams`, `reason`), `settings_updated`. Scheduled feeds also carry `slotId`.
+WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGrams` once calibrated, `stoppedEarly`), `feed_rejected` (with `reason`), `feed_missed` (with `time`, `grams`, `reason`), `settings_updated`, `usage_reset` (with `clearedMs`, `clearedGrams` once calibrated). Scheduled feeds also carry `slotId`.
 
-**Events flow one way:** `FeederService` and `FeedScheduler` emit typed `FeedEvent`s, and the sink in `main.cpp` records each one in `FeedHistory` and broadcasts `toJson(event)` on `/ws`. Add new event kinds to `FeedEvent`, not as ad-hoc JSON. `FeedHistory` keeps the last 64 completed, rejected and missed feeds (not jogs) since boot, in RAM only.
+**Events flow one way:** `FeederService` and `FeedScheduler` emit typed `FeedEvent`s, and the sink in `main.cpp` records each one in `FeedHistory` and broadcasts `toJson(event)` on `/ws`. Add new event kinds to `FeedEvent`, not as ad-hoc JSON. `FeedHistory` keeps the last 64 completed, rejected and missed feeds (not jogs) and usage resets since boot, in RAM only.
 
 ## Frontend rules
 
@@ -115,7 +117,7 @@ WebSocket events: `feed_started`, `feed_done` (with `dispensedMs`, `dispensedGra
 5. ~~**Web UI:**~~ *(done)* replace the demo with a dashboard: a feed-now button for meals and snacks, a schedule editor, a calibration wizard, history, and device status.
 6. ~~**Provisioning polish:**~~ *(done)* the provisioning page builds into `docs/`; the device tests credentials before saving and reports the IP or an error over BLE; holding BOOT for 5 s forgets the Wi-Fi settings.
 7. ~~**Installable web app:**~~ *(done, HTTP-only part)* `frontend/public/manifest.json` (`display: "fullscreen"`, `display_override` falling back to `standalone`), icons and iOS meta tags in `frontend/index.html`, and safe-area padding for notched screens. Over plain HTTP: iOS Safari "Add to Home Screen" opens full screen; Android/desktop Chrome only make a shortcut that opens in a tab, unless `http://kibbleshack.local` is listed under `chrome://flags/#unsafely-treat-insecure-origin-as-secure` on that device. **Still open:** pick an HTTPS approach (self-signed cert, reverse proxy with a real cert, or own domain with Let's Encrypt via DNS-01); that also unblocks a service worker, offline support and Web Push (step 9).
-8. **Reset the last 24 hours:** a way to clear the rolling 24 h usage, e.g. after test feeds or jogs used up the daily limit. Add `POST /api/feeder/usage/reset`, handled as a queued command in the loop task (refused while the motor runs). It clears both the uptime and the wall-clock buckets and writes the empty `usage24h` blob to NVS. Because it lifts a safety limit, the UI asks for confirmation first, and the reset is recorded in `FeedHistory` and emitted as a `usage_reset` event, so it's visible afterwards. It doesn't touch the feed history, `msSinceLastFeed` or the minimum interval.
+8. ~~**Reset the last 24 hours:**~~ *(done)* `POST /api/feeder/usage/reset` (queued, refused while feeding) clears both bucket sets and saves the empty `usage24h` blob; recorded in history and emitted as `usage_reset`. The Home tab's "Last 24 hours" card has a Reset button with a confirmation.
 9. **Push notifications:** notify the user even when the browser is closed, for: a skipped scheduled meal (`feed_missed`), the daily limit being reached, an unexpected restart (brown-out or crash, from `esp_reset_reason()`), and later jams and a low reservoir (step 10). Notifications are triggered from the same `FeedEvent` sink as history and `/ws`.
    - **Blocked by HTTPS (see step 7).** Web Push needs a service worker, which browsers only allow on a secure origin with a *trusted* certificate. A self-signed cert on the ESP32 isn't enough. An HTTPS page on GitHub Pages can't call the device's plain-HTTP API (mixed content). Realistic options: a reverse proxy with a real certificate on a home server, or a real domain with a Let's Encrypt cert issued via DNS-01 and local DNS pointing at the device.
    - **Device side of Web Push:** generate a VAPID key pair once and keep it in NVS. Expose `GET /api/push/key` and `POST`/`DELETE /api/push/subscription`, with up to ~5 subscriptions (endpoint, p256dh, auth) in NVS. Sending means encrypting the payload (RFC 8291 aes128gcm: ECDH P-256, HKDF, AES-GCM via mbedtls), signing an ES256 VAPID JWT, and POSTing over TLS to the browser's push service. Drop a subscription when the push service answers 404/410. TLS posts block for seconds and need about 40 KB heap, so send from a separate low-priority FreeRTOS task fed by a queue, never from the loop task.

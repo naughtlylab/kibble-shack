@@ -34,6 +34,9 @@ void FeederPageHandler::registerRoutes(AsyncWebServer &server) {
     _server->on("/api/feeder/snack", HTTP_POST, [this](AsyncWebServerRequest *request) {
         handleFeedResult(request, _feeder->requestSnack());
     });
+    _server->on("/api/feeder/usage/reset", HTTP_POST, [this](AsyncWebServerRequest *request) {
+        handleFeedResult(request, _feeder->requestUsageReset());
+    });
     _server->on("/api/feeder/stop", HTTP_POST, [this](AsyncWebServerRequest *request) {
         _feeder->requestStop();
         JsonDocument doc;

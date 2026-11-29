@@ -9,6 +9,7 @@ const char *entryType(FeedEventType type) {
     case FeedEventType::Done: return "fed";
     case FeedEventType::Rejected: return "rejected";
     case FeedEventType::Missed: return "missed";
+    case FeedEventType::UsageReset: return "usage_reset";
     default: return "other";
     }
 }

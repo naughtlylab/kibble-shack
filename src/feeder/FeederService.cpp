@@ -188,6 +188,18 @@ void FeederService::requestStop() {
     xQueueSendToFront(_queue, &cmd, 0);
 }
 
+FeedResult FeederService::requestUsageReset() {
+    portENTER_CRITICAL(&_mux);
+    const bool busy = _status.state != FeederState::Idle || _motionQueued;
+    portEXIT_CRITICAL(&_mux);
+    if (busy) {
+        return FeedResult::Busy;
+    }
+    Command cmd{};
+    cmd.type = CommandType::ResetUsage;
+    return xQueueSend(_queue, &cmd, 0) == pdTRUE ? FeedResult::Accepted : FeedResult::QueueFull;
+}
+
 const char *FeederService::requestSettingsUpdate(const FeederSettings &settings) {
     if (const char *error = validate(settings)) {
         return error;
@@ -374,12 +386,12 @@ void FeederService::handleCommand(const Command &cmd) {
             finish(true);
         }
         if (hadQueued) {
-            // Drain the cancelled motion but keep any settings updates.
+            // Drain the cancelled motion but keep everything else (settings, usage reset).
             Command pending;
             const UBaseType_t count = uxQueueMessagesWaiting(_queue);
             for (UBaseType_t i = 0; i < count; ++i) {
                 if (xQueueReceive(_queue, &pending, 0) != pdTRUE) break;
-                if (pending.type == CommandType::UpdateSettings) {
+                if (pending.type != CommandType::Dispense && pending.type != CommandType::Jog) {
                     handleCommand(pending);
                 }
             }
@@ -421,7 +433,44 @@ void FeederService::handleCommand(const Command &cmd) {
         emit(FeedEvent{FeedEventType::SettingsUpdated});
         break;
     }
+
+    case CommandType::ResetUsage:
+        resetUsage();
+        break;
     }
+}
+
+void FeederService::resetUsage() {
+    const Now now = capture();
+    portENTER_CRITICAL(&_mux);
+    // Re-check: a feed may have started since the request was accepted.
+    const bool idle = _status.state == FeederState::Idle && !_motionQueued;
+    uint32_t clearedMs = 0;
+    if (idle) {
+        clearedMs = usageLast24hLocked(now);
+        for (size_t i = 0; i < kDayHours; ++i) {
+            _uptimeBuckets[i] = {-1, 0};
+            _clockBuckets[i] = {-1, 0};
+        }
+    }
+    portEXIT_CRITICAL(&_mux);
+
+    if (!idle) {
+        Serial.println("[Feeder] 24 h usage reset skipped: a feed started in the meantime");
+        return;
+    }
+
+    // Persist the empty buckets, or a reboot would bring the old usage back.
+    saveUsage();
+    Serial.printf("[Feeder] 24 h usage reset (cleared %u ms)\n", clearedMs);
+
+    FeedEvent event{FeedEventType::UsageReset};
+    event.dispensedMs = clearedMs;
+    const FeederSettings s = settings();
+    if (s.calibrated()) {
+        event.grams = s.msToGrams(clearedMs);
+    }
+    emit(event);
 }
 
 void FeederService::startMotion(const Command &cmd) {

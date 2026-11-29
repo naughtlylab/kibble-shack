@@ -12,6 +12,7 @@ enum class FeedEventType : uint8_t {
     Rejected,        // "feed_rejected": the loop refused a queued feed
     Missed,          // "feed_missed": a schedule slot was skipped
     SettingsUpdated, // "settings_updated"
+    UsageReset,      // "usage_reset": the rolling 24 h usage was cleared
 };
 
 struct FeedEvent {
@@ -23,7 +24,7 @@ struct FeedEvent {
     uint8_t hour = 0;        // slot time, for Missed
     uint8_t minute = 0;
     uint32_t targetMs = 0;
-    uint32_t dispensedMs = 0;
+    uint32_t dispensedMs = 0; // for UsageReset: the usage that was cleared
     float grams = NAN;       // dispensed (Done) or planned (Missed) grams; NAN if unknown
     bool stoppedEarly = false;
     const char *reason = nullptr; // static string, for Rejected and Missed

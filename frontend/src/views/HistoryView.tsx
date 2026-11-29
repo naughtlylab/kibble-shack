@@ -34,7 +34,7 @@ export function HistoryView() {
   );
 }
 
-const DOTS = { fed: 'bg-emerald-500', rejected: 'bg-red-500', missed: 'bg-amber-500' };
+const DOTS = { fed: 'bg-emerald-500', rejected: 'bg-red-500', missed: 'bg-amber-500', usage_reset: 'bg-sky-500' };
 
 function HistoryRow({ entry, today }: { entry: HistoryEntry; today: string | null }) {
   const when = entry.time ? formatDeviceTime(entry.time, today) : `${Math.round(entry.uptimeMs / 60000)} min after start`;
@@ -44,6 +44,10 @@ function HistoryRow({ entry, today }: { entry: HistoryEntry; today: string | nul
   if (entry.type === 'fed') {
     title = `${describeSource(entry.source)} · ${entry.grams !== undefined ? formatGrams(entry.grams) : formatSeconds(entry.dispensedMs)}`;
     detail = entry.stoppedEarly ? 'Stopped early' : entry.source === 'calibration' ? 'Into the measuring cup' : 'Done';
+  } else if (entry.type === 'usage_reset') {
+    title = 'Last 24 hours reset';
+    const cleared = entry.grams !== undefined ? formatGrams(entry.grams) : formatSeconds(entry.dispensedMs);
+    detail = `Cleared ${cleared} from the daily limit`;
   } else if (entry.type === 'missed') {
     title = `Skipped ${entry.slotTime ?? ''} meal · ${formatGrams(entry.grams)}`;
     detail = describeReason(entry.reason) ?? entry.reason ?? '';

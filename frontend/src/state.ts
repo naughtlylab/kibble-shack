@@ -161,6 +161,10 @@ function handleEvent(message: FeedEventMessage): void {
     case 'settings_updated':
       refreshStatus();
       break;
+    case 'usage_reset':
+      refreshStatus();
+      refreshHistory();
+      break;
   }
 }
 

@@ -9,6 +9,7 @@ const char *toString(FeedEventType type) {
     case FeedEventType::Rejected: return "feed_rejected";
     case FeedEventType::Missed: return "feed_missed";
     case FeedEventType::SettingsUpdated: return "settings_updated";
+    case FeedEventType::UsageReset: return "usage_reset";
     }
     return "unknown";
 }
@@ -42,6 +43,10 @@ String toJson(const FeedEvent &e) {
         break;
     }
     case FeedEventType::SettingsUpdated:
+        break;
+    case FeedEventType::UsageReset:
+        doc["clearedMs"] = e.dispensedMs;
+        if (!isnan(e.grams)) doc["clearedGrams"] = e.grams;
         break;
     }
     if (e.slotId != 0) doc["slotId"] = e.slotId;

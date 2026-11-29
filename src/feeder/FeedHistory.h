@@ -6,7 +6,7 @@
 #include "../clock/ClockService.h"
 #include "FeedEvent.h"
 
-// What happened to each feed since boot: completed, rejected and missed feeds.
+// What happened to each feed since boot: completed, rejected and missed feeds, and usage resets.
 // RAM only (lost on reboot), to keep flash writes down. Jogs aren't recorded.
 class FeedHistory {
 public:
@@ -21,7 +21,7 @@ public:
 
     explicit FeedHistory(ClockService &clock) : _clock(clock) {}
 
-    // Records Done, Rejected and Missed events; ignores the rest. Call from the loop task.
+    // Records Done, Rejected, Missed and UsageReset events; ignores the rest. Call from the loop task.
     void record(const FeedEvent &event);
 
     // Newest first, at most `limit` entries. Safe from any task.

@@ -16,6 +16,7 @@
 //   POST /api/feeder/snack     dispense snackGrams
 //   POST /api/feeder/dispense  {"grams": >0}
 //   POST /api/feeder/stop      stop immediately
+//   POST /api/feeder/usage/reset  clear the rolling 24 h usage (409 busy while feeding)
 //   POST /api/feeder/jog       {"speed": -100..100, "durationMs": 1..3000}
 //   POST /api/feeder/settings  partial FeederSettings as JSON
 //   POST /api/feeder/calibration/run     {"durationMs": >=3000} (optional, default 10000)

@@ -4,7 +4,7 @@
 
 void FeedHistory::record(const FeedEvent &event) {
     const bool interesting = event.type == FeedEventType::Done || event.type == FeedEventType::Rejected ||
-                             event.type == FeedEventType::Missed;
+                             event.type == FeedEventType::Missed || event.type == FeedEventType::UsageReset;
     if (!interesting || event.source == FeedSource::Jog) {
         return;
     }

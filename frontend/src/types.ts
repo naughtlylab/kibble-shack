@@ -87,7 +87,7 @@ export interface ClockInfo {
 
 export interface HistoryEntry {
   seq: number;
-  type: 'fed' | 'rejected' | 'missed';
+  type: 'fed' | 'rejected' | 'missed' | 'usage_reset';
   time: string | null;
   uptimeMs: number;
   source: FeedSource;
@@ -112,7 +112,8 @@ export type FeedEventName =
   | 'feed_done'
   | 'feed_rejected'
   | 'feed_missed'
-  | 'settings_updated';
+  | 'settings_updated'
+  | 'usage_reset';
 
 export interface FeedEventMessage {
   event: FeedEventName;
