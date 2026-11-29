@@ -16,7 +16,8 @@ export function App() {
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <Toasts />
-      <div className="mx-auto max-w-md px-4 pt-5 pb-28">
+      {/* Safe-area insets keep content clear of the notch when running full screen. */}
+      <div className="mx-auto max-w-md px-4 pt-[calc(env(safe-area-inset-top)+1.25rem)] pb-28">
         <header className="mb-5 flex items-center justify-between">
           <h1 className="text-xl font-bold tracking-tight">
             Kibble <span className="text-amber-400">Shack</span>

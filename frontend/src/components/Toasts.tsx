@@ -2,7 +2,7 @@ import { toasts } from '../state.ts';
 
 export function Toasts() {
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-3 z-50 flex flex-col items-center gap-2 px-4">
+    <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.75rem)] z-50 flex flex-col items-center gap-2 px-4">
       {toasts.value.map((t) => (
         <div
           key={t.id}
